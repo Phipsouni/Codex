@@ -1,0 +1,12 @@
+# Only the application and its documentation belong in this repository.
+*
+!/.gitignore
+!/README.md
+!/StartDSBot.bat
+!/start.py
+!/Bot.py
+!/setup_bot.py
+!/setup.html
+!/panel.html
+!/vk_music.py
+!/requirements.txt
