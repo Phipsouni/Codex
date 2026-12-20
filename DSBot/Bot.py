@@ -12,6 +12,8 @@ import json
 import logging
 import subprocess
 import tempfile
+import hashlib
+import uuid
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 from collections import deque
@@ -20,7 +22,7 @@ from start import AUDIO, ENV, main as launch
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if __name__ == "__main__":
     os.chdir(_HERE)
-    if not ENV.exists() or not os.path.samefile(sys.prefix, ENV):
+    if "--worker" not in sys.argv or not ENV.exists() or not os.path.samefile(sys.prefix, ENV):
         sys.exit(launch())
 
 import discord
@@ -31,17 +33,27 @@ from aiohttp import ClientConnectionError, ClientError, ClientResponseError, web
 from yt_dlp.networking.exceptions import HTTPError as StreamHTTPError, TransportError
 import vk_music
 
+from broadcast import Broadcast, STREAM_FILTER
+MODE = sys.argv[sys.argv.index("--worker") + 1] if "--worker" in sys.argv else "discord"
+OBS_ONLY = MODE == "obs"
+broadcast = Broadcast() if MODE in ("obs", "shared") else None
+OBS_PORT = 18765
+
 _config = dotenv_values(os.path.join(_HERE, ".env"), interpolate=False)
 DISCORD_TOKEN = (os.environ.pop("DISCORD_TOKEN", "") or _config.get("DISCORD_TOKEN") or "").strip()
 PREFIX = (os.getenv("COMMAND_PREFIX") or _config.get("COMMAND_PREFIX") or "!").strip() or "!"
-first_setup = __name__ == "__main__" and (not DISCORD_TOKEN or "--setup" in sys.argv)
+first_setup = __name__ == "__main__" and not OBS_ONLY and (not DISCORD_TOKEN or "--setup" in sys.argv)
 if first_setup:
     from setup_bot import configure
     DISCORD_TOKEN, PREFIX = asyncio.run(configure(PREFIX))
 WEB_HOST = "127.0.0.1"
-WEB_PORT = 8765
-QUEUE_STATE_PATH = os.path.join(_HERE, "queue_state.json")
+WEB_PORT = OBS_PORT if OBS_ONLY else 8765
+QUEUE_STATE_PATH = os.path.join(_HERE, "obs_queue_state.json" if OBS_ONLY else "queue_state.json")
+LIBRARY_STATE_PATH = os.path.join(_HERE, "obs_library_state.json" if OBS_ONLY else "library_state.json")
 log = logging.getLogger("dsbot")
+
+EQ_FREQUENCIES = (60, 250, 1000, 4000, 12000)
+library = {"favorites": {}, "presets": {}, "audio": {"bands": [0] * len(EQ_FREQUENCIES), "normalize": False}}
 
 AUDIO_EXTS = (".mp3", ".flac", ".wav", ".ogg", ".m4a", ".opus", ".aac")
 
@@ -234,6 +246,20 @@ def make_audio_source(url_or_path: str, opts: dict, vc: discord.VoiceClient, tit
     opts = dict(opts)
     if start_at > 0:
         opts["before_options"] = f"-ss {start_at:.2f} " + opts.get("before_options", "")
+    audio = library["audio"]
+    filters = [f"equalizer=f={frequency}:t=o:w=1:g={gain}"
+               for frequency, gain in zip(EQ_FREQUENCIES, audio["bands"]) if gain]
+    if filters:
+        filters.insert(0, "aresample=48000")
+    if broadcast:
+        filters.append(STREAM_FILTER)
+        opts["options"] += " -af " + ",".join(filters)
+        return MonitoredSource(discord.FFmpegPCMAudio(url_or_path, **opts), title)
+    if audio["normalize"]:
+        filters.append("dynaudnorm=f=250:g=15:p=0.88:m=4:r=0.15")
+    if filters:
+        filters.append("alimiter=limit=0.95:level=0:latency=1")
+        opts["options"] += " -af " + ",".join(filters)
     src = discord.FFmpegOpusAudio(url_or_path, bitrate=channel_bitrate_kbps(vc), **opts)
     proc = getattr(src, "_process", None)
     if proc is not None:
@@ -423,6 +449,8 @@ def probe_local_duration(path: str) -> Optional[float]:
 
 
 async def update_bot_presence(track_title: Optional[str]):
+    if not gateway_available:
+        return
     try:
         if track_title:
             clean_title = track_title[:120]
@@ -467,25 +495,110 @@ def save_queue(*, cleared: bool = False) -> bool:
         "stopped": player.is_stopped,
     }
 
+    return save_json(QUEUE_STATE_PATH, state)
+
+
+def save_json(path, state) -> bool:
     temp_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".queue-", suffix=".tmp",
-                                         dir=os.path.dirname(QUEUE_STATE_PATH), delete=False) as handle:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".dsbot-", suffix=".tmp",
+                                         dir=os.path.dirname(path), delete=False) as handle:
             temp_path = handle.name
             json.dump(state, handle, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, QUEUE_STATE_PATH)
+        os.replace(temp_path, path)
         return True
     except (OSError, ValueError):
-        log.exception("Could not save playback queue")
+        log.exception("Could not save DSBot state")
         return False
     finally:
         if temp_path and os.path.exists(temp_path):
             try:
                 os.unlink(temp_path)
             except OSError:
-                log.warning("Could not remove temporary queue snapshot")
+                log.warning("Could not remove temporary state snapshot")
+
+
+def validate_audio(data):
+    bands = data.get("bands")
+    normalize = data.get("normalize")
+    if (not isinstance(bands, list) or len(bands) != len(EQ_FREQUENCIES)
+            or any(type(gain) != int or not -9 <= gain <= 9 for gain in bands)
+            or type(normalize) != bool):
+        raise ValueError("Укажи пять значений от −9 до +9 дБ и режим нормализации.")
+    return {"bands": bands, "normalize": normalize}
+
+
+def load_library():
+    try:
+        with open(LIBRARY_STATE_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        audio = validate_audio(data["audio"])
+        favorites = {}
+        for item in data["favorites"].values():
+            track = Track(**item)
+            favorites[favorite_id(track)] = item
+        presets = {key: item for key, item in data["presets"].items()
+                   if isinstance(item["name"], str) and isinstance(item["paths"], list)
+                   and all(isinstance(path, str) for path in item["paths"])
+                   and type(item["shuffle"]) == bool}
+        library.update(favorites=favorites, presets=presets, audio=audio)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        log.exception("Could not load DSBot library")
+
+
+def favorite_id(track: Track) -> str:
+    source = os.path.normcase(os.path.normpath(track.source)) if track.is_local else track.source
+    return hashlib.sha256(f"{track.is_local}:{source}".encode("utf-8")).hexdigest()
+
+
+SHARED_PRESETS = os.path.join(_HERE, "presets.json")
+
+
+def refresh_presets():
+    # Until the first edit, read the existing Discord presets in place.
+    try:
+        if os.path.isfile(SHARED_PRESETS):
+            with open(SHARED_PRESETS, encoding="utf8") as stream:
+                items = json.load(stream)
+        else:
+            with open(os.path.join(_HERE, "library_state.json"), encoding="utf8") as stream:
+                items = json.load(stream)["presets"]
+        if not isinstance(items, dict):
+            raise ValueError("Неверный формат подборок")
+        library["presets"] = items
+    except FileNotFoundError:
+        library["presets"] = {}
+
+
+def save_library(section, value):
+    if section == "presets":
+        try:
+            with open(SHARED_PRESETS + ".lock", "a+b") as lock:
+                if os.name == "nt":
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                previous = library["presets"]
+                refresh_presets()
+                if previous != library["presets"]:
+                    raise ValueError("Подборки изменились в другой панели. Повтори действие.")
+                if not save_json(SHARED_PRESETS, value):
+                    raise ValueError("Ошибка сохранения подборок.")
+                library["presets"] = value
+                return
+        except OSError as error:
+            raise ValueError("Подборки заняты. Повтори действие.") from error
+    state = {**library, section: value}
+    if not save_json(LIBRARY_STATE_PATH, state):
+        raise ValueError("Не удалось сохранить изменения на диск.")
+    library[section] = value
 
 
 def load_queue():
@@ -545,7 +658,7 @@ def current_layer() -> Optional[str]:
 
 
 def is_busy() -> bool:
-    vc = player.voice_client
+    vc = broadcast or player.voice_client
     return player.current_track is not None and vc is not None and (vc.is_playing() or vc.is_paused())
 
 
@@ -557,7 +670,7 @@ def stop_current_playback(*, base_only: bool = False):
     if base_only and current_layer() not in (None, "base"):
         return
     player.current_source = None
-    vc = player.voice_client
+    vc = broadcast or player.voice_client
     if vc and (vc.is_playing() or vc.is_paused()):
         vc.stop()
 
@@ -782,6 +895,8 @@ async def connect_voice(channel) -> discord.VoiceClient:
             await vc.disconnect(force=True)
             raise discord.ClientException("Voice handshake did not complete")
     player.voice_client = vc
+    if broadcast:
+        broadcast.attach(vc)
     player.voice_channel = channel
     player.voice_retry_at = 0.0
     player.voice_retry_delay = 2.0
@@ -874,7 +989,7 @@ def playback_finished(track: Track, vc: discord.VoiceClient, source: MonitoredSo
 
 
 async def player_step():
-    vc = await recover_voice()
+    vc = broadcast or await recover_voice()
     if not vc:
         if player.voice_channel is not None:
             player.status_text = "Восстанавливаю подключение к Discord"
@@ -923,7 +1038,7 @@ async def player_step():
             stream_url, opts = await resolve_track_stream(next_track), FFMPEG_STREAM_OPTS
         if player.loading_track is not next_track:
             return
-        if not gateway_available or vc is not player.voice_client or not vc.is_connected():
+        if not broadcast and (not gateway_available or vc is not player.voice_client or not vc.is_connected()):
             player.retry_track, player.track_retry_at = next_track, 0.0
             return
         # Keep the existing queue priorities when a new request arrives during extraction.
@@ -956,7 +1071,7 @@ async def player_step():
     except Exception as error:
         if player.loading_track is not next_track:
             return
-        if not gateway_available or not vc.is_connected():
+        if not broadcast and (not gateway_available or not vc.is_connected()):
             player.retry_track, player.track_retry_at = next_track, 0.0
         elif not next_track.is_local and transient_stream_error(error) and schedule_stream_retry(next_track):
             pass
@@ -987,8 +1102,9 @@ async def player_step():
 
 
 async def player_loop():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
+    if not broadcast:
+        await bot.wait_until_ready()
+    while broadcast or not bot.is_closed():
         try:
             await player_step()
         except Exception:
@@ -1068,7 +1184,7 @@ async def cmd_play_shuffle(ctx: commands.Context, *, query: str):
 
 
 def toggle_pause() -> Optional[str]:
-    vc = player.voice_client
+    vc = broadcast or player.voice_client
     if not vc:
         return None
     if player.is_stopped:
@@ -1173,7 +1289,10 @@ async def cmd_leave(ctx: commands.Context):
         vc = player.voice_client
         if vc is None and player.voice_channel is None:
             return
-        stop_and_keep_queue()
+        if broadcast:
+            broadcast.attach(None)
+        else:
+            stop_and_keep_queue()
         player.voice_channel = None
         player.voice_client = None
         save_queue()
@@ -1258,8 +1377,39 @@ with open(os.path.join(_HERE, "panel.html"), encoding="utf-8") as panel:
     HTML_PAGE = panel.read()
 
 
+def is_obs_panel(request):
+    return bool(broadcast and request.host.endswith(f":{OBS_PORT}"))
+
+
+async def now_playing(request):
+    track = player.current_track if player.current_source else None
+    response = web.json_response({"title": track.title if track else "", "uid": track.uid if track else 0,
+                                  "paused": player.is_paused})
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    return response
+
+
 async def handle_index(request):
-    return web.Response(text=HTML_PAGE, content_type="text/html")
+    page = HTML_PAGE
+    if broadcast:
+        page = page.replace('id="normalize"', 'id="normalize" checked disabled')
+        page = page.replace("Нормализация громкости", "RADIO · автоуровень −15 LUFS")
+    if is_obs_panel(request):
+        page = page.replace('<html lang="ru"', '<html lang="ru" class="obs"')
+        page = page.replace("DSBot", "Плеер OBS").replace("с ботом", "с плеером")
+    if MODE == "shared":
+        page = page.replace("</header>", "</header><p class='shared'>Discord + OBS · общая очередь и звук</p>")
+    return web.Response(text=page, content_type="text/html")
+
+
+def describe_track(track: Track, *, saved=False):
+    origin = os.path.basename(os.path.dirname(track.source)) if track.is_local else track.requester
+    if not saved and track.layer in ("priority", "singles", "playlists"):
+        origin = f"{LAYER_NAMES[track.layer].capitalize()} · {track.requester}"
+    key = favorite_id(track)
+    return {"uid": track.uid if not saved else key, "title": track.title,
+            "requester": origin or track.requester, "duration": track.duration,
+            "is_local": track.is_local, "favorite": key in library["favorites"]}
 
 
 async def handle_status(request):
@@ -1269,6 +1419,10 @@ async def handle_status(request):
         if (player.voice_client and player.voice_client.is_connected())
         else f"Не в канале (напиши {PREFIX}j в Discord)"
     )
+    if is_obs_panel(request):
+        bot_name = "OBS · источник подключён" if broadcast.clients else "OBS · нет источника"
+        if OBS_ONLY:
+            vc_name = "Локальный эфир"
     if player.active_source_type == "local":
         src = f"С компьютера · {'вперемешку' if player.local_shuffle else 'по порядку'}"
     elif player.active_source_type == "remote":
@@ -1280,16 +1434,11 @@ async def handle_status(request):
     if extra:
         src += " + " + ", ".join(extra)
 
-    def describe(track: Track) -> dict:
-        origin = os.path.basename(os.path.dirname(track.source)) if track.is_local else track.requester
-        if track.layer in ("priority", "singles", "playlists"):
-            origin = f"{LAYER_NAMES[track.layer].capitalize()} · {track.requester}"
-        return {"uid": track.uid, "title": track.title, "requester": origin or track.requester,
-                "duration": track.duration, "is_local": track.is_local}
-
     waiting = itertools.chain.from_iterable(layer_deque(name) for name in LAYERS)
-    preview = [describe(track) for track in itertools.islice(waiting, 30)]
-    history = [describe(track) for track in itertools.islice(reversed(player.history), 30)]
+    raw_limit = getattr(request, "query", {}).get("limit", "30")
+    limit = min(300, max(30, int(raw_limit))) if raw_limit.isascii() and raw_limit.isdecimal() and len(raw_limit) <= 3 else 30
+    preview = [describe_track(track) for track in itertools.islice(waiting, limit)]
+    history = [describe_track(track) for track in itertools.islice(reversed(player.history), 30)]
     current = player.current_track
     position = current.start_at if current else 0
     if current and player.current_source:
@@ -1300,9 +1449,11 @@ async def handle_status(request):
         "current_track": player.current_track.title if player.current_track else "—",
         "current_duration": player.current_track.duration if player.current_track else None,
         "current_position": round(position, 2),
-        "current_origin": describe(current)["requester"] if current else "",
-        "online": gateway_available,
-        "playing": bool(player.voice_client and player.voice_client.is_playing()),
+        "current_origin": describe_track(current)["requester"] if current else "",
+        "current_uid": current.uid if current else None,
+        "current_favorite": favorite_id(current) in library["favorites"] if current else False,
+        "online": bool(broadcast.clients) if is_obs_panel(request) else gateway_available,
+        "playing": bool(broadcast.is_playing() if broadcast else player.voice_client and player.voice_client.is_playing()),
         "paused": player.is_paused,
         "stopped": player.is_stopped,
         "status_text": player.status_text,
@@ -1315,6 +1466,7 @@ async def handle_status(request):
         "queue_count": upcoming_count(),
         "queue_preview": preview,
         "history": history,
+        "audio": {**library["audio"], "normalize": True} if broadcast else library["audio"],
     })
 
 
@@ -1386,6 +1538,8 @@ async def handle_play_remote(request):
     data = await request.json()
     query = data.get("query", "").strip()
     shuffle = bool(data.get("shuffle", False))
+    if "\n" in query:
+        return await play_links([s.strip() for s in query.splitlines() if s.strip()], shuffle, False)
     if not query:
         return web.json_response({"ok": False, "error": "Пустой запрос"})
     try:
@@ -1399,7 +1553,7 @@ async def handle_play_remote(request):
 
 
 async def handle_pause(request):
-    if not player.voice_client:
+    if not broadcast and not player.voice_client:
         return web.json_response({"ok": False, "error": "Бот не в голосовом канале"})
     message = toggle_pause()
     if message:
@@ -1458,7 +1612,7 @@ async def handle_admin_add(request):
         return web.json_response({"ok": False, "error": "Ничего не найдено"})
     where = enqueue_admin(tracks, position)
     what = f"«{tracks[0].title}»" if len(tracks) == 1 else f"{len(tracks)} треков"
-    note = "" if (player.voice_client and player.voice_client.is_connected()) else " (бот пока не в голосовом канале)"
+    note = "" if broadcast or (player.voice_client and player.voice_client.is_connected()) else " (бот пока не в голосовом канале)"
     return web.json_response({"ok": True, "message": f"Добавлено {what} — {where}{note}"})
 
 
@@ -1501,6 +1655,195 @@ async def handle_clear_queue(request):
     return web.json_response({"ok": False, "error": "Не удалось очистить сохранённую очередь"})
 
 
+async def handle_library(request):
+    refresh_presets()
+    return web.json_response({
+        "favorites": [describe_track(Track(**item, uid=0), saved=True)
+                      for item in reversed(library["favorites"].values())],
+        "presets": [{"id": key, **item} for key, item in library["presets"].items()],
+    })
+
+
+def action_result(message):
+    return web.json_response({"ok": True, "message": message})
+
+
+def action_error(message):
+    return web.json_response({"ok": False, "error": str(message)})
+
+
+async def handle_favorites(request):
+    data = await request.json()
+    uid, action = data.get("uid"), data.get("action")
+    favorites = library["favorites"].copy()
+    if type(uid) == int and action == "toggle":
+        tracks = itertools.chain((player.current_track,), player.history, upcoming_tracks(),
+                                 (player.loading_track, player.retry_track))
+        track = next((track for track in tracks if track and track.uid == uid), None)
+        if track is None:
+            return action_error("Трек уже сменился. Обнови список.")
+        key = favorite_id(track)
+        if key in favorites:
+            del favorites[key]
+            message = "Убрано из избранного."
+        else:
+            favorites[key] = {"title": track.title, "source": track.source, "is_local": track.is_local,
+                              "requester": track.requester, "duration": track.duration}
+            message = "Добавлено в избранное."
+    elif isinstance(uid, str) and uid in favorites and action in ("remove", "play"):
+        if action == "play":
+            track = Track(**favorites[uid])
+            if track.is_local and not os.path.isfile(track.source):
+                return action_error("Файл перемещён или недоступен.")
+            put_tracks([track], "priority", front=True)
+            if not save_queue():
+                player.priority.popleft()
+                return action_error("Не удалось сохранить очередь.")
+            return action_result("Трек поставлен следующим.")
+        del favorites[uid]
+        message = "Убрано из избранного."
+    else:
+        return action_error("Трек не найден.")
+    try:
+        save_library("favorites", favorites)
+    except ValueError as error:
+        return action_error(error)
+    return action_result(message)
+
+
+def valid_links(links):
+    from urllib.parse import urlsplit
+    try:
+        return (isinstance(links, list) and 0 < len(links) <= 100
+                and all(isinstance(url, str) and len(url) <= 4096 and not re.search(r"\s", url)
+                        and urlsplit(url).scheme in ("http", "https") and urlsplit(url).hostname
+                        for url in links))
+    except ValueError:
+        return False
+
+
+async def play_links(links, shuffle, append):
+    if not valid_links(links):
+        return action_error("Укажи от 1 до 100 ссылок HTTP или HTTPS, каждую на новой строке.")
+    revision = player.folder_revision
+    tracks = []
+    for index, url in enumerate(links, 1):
+        try:
+            batch = await extract_tracks_from_url(url, "Web Admin")
+            if not batch:
+                raise ValueError("Треки не найдены")
+            tracks.extend(batch)
+        except Exception as error:
+            return action_error(f"Ссылка №{index}: {clean_error(error)}")
+        if revision != player.folder_revision:
+            return action_error("Эфир изменился во время загрузки. Повтори действие.")
+    if shuffle:
+        random.shuffle(tracks)
+    if not append:
+        player.folder_revision += 1
+        player.queue.clear()
+        player.active_source_type = "remote"
+        player.is_stopped = False
+        stop_current_playback(base_only=True)
+    put_tracks(tracks, "base")
+    if not save_queue():
+        return action_error("Треки добавлены, но очередь не сохранилась на диске.")
+    return action_result(f"Добавлено треков: {len(tracks)}")
+
+
+async def handle_presets(request):
+    data = await request.json()
+    key, action = data.get("id"), data.get("action")
+    refresh_presets()
+    presets = library["presets"].copy()
+    if action == "save":
+        raw_name = data.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if not name or len(name) > 60:
+            return action_error("Введи название подборки длиной до 60 символов.")
+        links = data.get("links")
+        paths = []
+        if links is not None:
+            if not valid_links(links):
+                return action_error("Укажи от 1 до 100 ссылок HTTP или HTTPS, каждую на новой строке.")
+        else:
+            paths = data.get("paths")
+            if (not isinstance(paths, list) or not paths
+                    or any(not isinstance(path, str) or not os.path.isabs(normalize_folder_path(path)) for path in paths)):
+                return action_error("Выбери папки для подборки.")
+            paths = [normalize_folder_path(path) for path in paths]
+            if any(not os.path.isdir(path) for path in paths):
+                return action_error("Одна из выбранных папок недоступна.")
+        if any(item["name"].casefold() == name.casefold() for item in presets.values()):
+            return action_error("Подборка с таким названием уже есть.")
+        presets[uuid.uuid4().hex] = {"name": name, "paths": paths, "links": links, "shuffle": data.get("shuffle") is True}
+        message = "Подборка сохранена."
+    elif isinstance(key, str) and key in presets and action in ("play", "append", "remove"):
+        if action != "remove":
+            item = presets[key]
+            if item.get("links"):
+                return await play_links(item["links"], item["shuffle"], action == "append")
+            return await apply_folders(item["paths"], item["shuffle"], action == "append")
+        del presets[key]
+        message = "Подборка удалена."
+    else:
+        return action_error("Подборка не найдена.")
+    try:
+        save_library("presets", presets)
+    except ValueError as error:
+        return action_error(error)
+    return action_result(message)
+
+
+async def handle_reorder(request):
+    data = await request.json()
+    uid, anchor_id, after = data.get("uid"), data.get("anchor"), data.get("after")
+    if type(uid) != int or type(anchor_id) != int or type(after) != bool or uid == anchor_id:
+        return action_error("Выбери другое место в очереди.")
+    by_id = {track.uid: track for track in upcoming_tracks()}
+    track, anchor = by_id.get(uid), by_id.get(anchor_id)
+    if track is None or anchor is None:
+        return action_error("Очередь уже изменилась. Попробуй ещё раз.")
+    old_layer = track.layer
+    source, target = layer_deque(old_layer), layer_deque(anchor.layer)
+    old_index = source.index(track)
+    source.remove(track)
+    track.layer = anchor.layer
+    target.insert(target.index(anchor) + int(after), track)
+    if not save_queue():
+        target.remove(track)
+        track.layer = old_layer
+        source.insert(old_index, track)
+        return action_error("Не удалось сохранить порядок очереди.")
+    return action_result("Порядок очереди сохранён.")
+
+
+async def handle_audio(request):
+    try:
+        audio = validate_audio(await request.json())
+    except (ValueError, AttributeError) as error:
+        return action_error(str(error))
+    if broadcast:
+        audio["normalize"] = library["audio"]["normalize"]
+    if audio == library["audio"]:
+        return action_result("Настройки звука сохранены.")
+    try:
+        save_library("audio", audio)
+    except ValueError as error:
+        return action_error(error)
+    current, source, voice = player.current_track, player.current_source, broadcast or player.voice_client
+    if current and source and voice and current.duration:
+        position = current.start_at + source.played_seconds
+        if position < current.duration - 1:
+            player.current_source = None
+            current.start_at = position
+            player.retry_track = current
+            player.track_retry_at = 0.0
+            voice.stop()
+            return action_result("Трек продолжится с новыми настройками.")
+    return action_result("Настройки вступят в силу со следующего трека.")
+
+
 @web.middleware
 async def same_origin_only(request, handler):
     """Ограничить доступ локальной панелью."""
@@ -1508,6 +1851,11 @@ async def same_origin_only(request, handler):
     allowed_hosts = {f"{WEB_HOST}:{port}", f"localhost:{port}"}
     if request.host not in allowed_hosts:
         raise web.HTTPForbidden()
+    if request.path in ("/pcm", "/now"):
+        origin = request.headers.get("Origin")
+        if origin not in (None, "null", "file://", "http://absolute") and origin not in {
+                f"http://{host}" for host in allowed_hosts}:
+            raise web.HTTPForbidden()
     if request.method == "POST":
         origin = request.headers.get("Origin")
         allowed = {f"http://{host}" for host in allowed_hosts}
@@ -1528,8 +1876,17 @@ pending_panel = None
 async def start_web_server():
     global pending_panel
     app = web.Application(middlewares=[same_origin_only])
+    if broadcast:
+        app.router.add_get("/pcm", broadcast.stream)
+        app.router.add_get("/now", now_playing)
+        app.router.add_static("/sources/", os.path.join(_HERE, "OBS"), show_index=False)
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/status", handle_status)
+    app.router.add_get("/api/library", handle_library)
+    app.router.add_post("/api/favorites", handle_favorites)
+    app.router.add_post("/api/presets", handle_presets)
+    app.router.add_post("/api/reorder", handle_reorder)
+    app.router.add_post("/api/audio", handle_audio)
     app.router.add_post("/api/browse_folders", handle_browse_folders)
     app.router.add_post("/api/set_folder", handle_set_folder)
     app.router.add_post("/api/play_remote", handle_play_remote)
@@ -1548,9 +1905,12 @@ async def start_web_server():
     site = web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
 
-    url = f"http://{WEB_HOST}:{runner.addresses[0][1]}"
+    if MODE == "shared":
+        await web.TCPSite(runner, WEB_HOST, OBS_PORT).start()
+        webbrowser.open(f"http://{WEB_HOST}:{OBS_PORT}")
+    url = f"http://{WEB_HOST}:{WEB_PORT}"
     print(f"[OK] Web Admin Panel: {url}")
-    if not bot.guilds and bot.application_id:
+    if not broadcast and not bot.guilds and bot.application_id:
         from setup_bot import invitation
         print(f"Добавить бота на сервер — {invitation(bot.application_id)}")
         if first_setup:
@@ -1572,8 +1932,12 @@ async def on_ready():
     if _started:
         return
     _started = True
-    bot.loop.create_task(player_loop())
-    bot.loop.create_task(start_web_server())
+    if broadcast and not bot.guilds and bot.application_id:
+        from setup_bot import invitation
+        print(f"Добавить бота на сервер — {invitation(bot.application_id)}")
+    if not broadcast:
+        bot.loop.create_task(player_loop())
+        bot.loop.create_task(start_web_server())
     for guild in bot.guilds:
         await sync_slash_commands(guild)
 
@@ -1592,11 +1956,46 @@ async def on_resumed():
     log.info("Discord gateway resumed")
 
 
+async def recover_mirror():
+    while True:
+        vc = await recover_voice()
+        if vc and broadcast.voice is not vc:
+            broadcast.attach(vc)
+        await asyncio.sleep(1)
+
+
+async def discord_session():
+    while True:
+        try:
+            await bot.start(DISCORD_TOKEN, reconnect=True)
+            return
+        except (OSError, ClientError, discord.GatewayNotFound, discord.DiscordServerError):
+            log.warning("Discord временно недоступен. Эфир OBS продолжается.")
+            await asyncio.sleep(10)
+            if bot.is_closed():
+                bot.clear()
+
+
+async def run_broadcast():
+    await start_web_server()
+    if OBS_ONLY:
+        await player_loop()
+    else:
+        async with bot:
+            await asyncio.gather(player_loop(), recover_mirror(), discord_session())
+
+
 if __name__ == "__main__":
     load_queue()
+    load_library()
     raise_priority()
     try:
-        bot.run(DISCORD_TOKEN, reconnect=True)
+        if broadcast:
+            asyncio.run(run_broadcast())
+        else:
+            bot.run(DISCORD_TOKEN, reconnect=True)
+    except KeyboardInterrupt:
+        pass
     except discord.LoginFailure:
         print("Discord отклонил токен. Для замены выполните py -3 start.py --setup.")
         sys.exit(1)

@@ -186,6 +186,50 @@
     #toast { position: fixed; max-width: min(500px,92vw); margin: 0 auto; inset: auto 0 25px; width: fit-content; padding: 12px 20px; background: #2f333a; border: 1px solid #484950; box-shadow: 0 4px 30px #0006; font-size: 14px; border-radius: 12px; z-index: 5; overflow-wrap: anywhere; }
     #toast.error { background: #492729; border-color: #7a4340; }
     .header-tools { gap: 20px; }
+    .player-actions { gap: 3px; margin-top: 6px; }
+    .player-actions button { padding: 0 7px; min-height: 34px; color: var(--soft); }
+    .player-actions button:hover, .favorite[aria-pressed=true] { color: var(--warm); }
+    .favorite[aria-pressed=true] svg { fill: currentColor; }
+    .player-actions svg { width: 17px; height: 17px; }
+    .presets-open { margin-top: 14px; color: var(--warm); padding: 5px 0; }
+    .presets-open svg { width: 17px; height: 17px; }
+    .library-head { gap: clamp(8px,2vw,21px); }
+    .library-head .tab-switch { font-size: 15px; gap: 5px; }
+    .library-head .tab-switch svg { width: 15px; height: 15px; }
+    .track-actions { gap: 1px; }
+    .track-actions .icon-btn { width: 28px; height: 32px; }
+    .track-actions .icon-btn svg { width: 16px; height: 16px; }
+    .track .grip { cursor: grab; }
+    .track.dragging { opacity: .46; }
+    .track.drop-before { box-shadow: inset 0 2px var(--accent); }
+    .track.drop-after { box-shadow: inset 0 -2px var(--accent); }
+    .library-body .more { margin: 8px 0; width: 100%; }
+    .preset-form { margin: 18px 0; }
+    .preset-form .primary { min-height: 43px; }
+    .preset-list { max-height: 45vh; overflow-y: auto; }
+    .preset-row { padding: 8px 5px; border-bottom: 1px solid var(--line); }
+    .preset-row > svg { color: var(--warm); width: 18px; height: 18px; }
+    .preset-row small { display: block; }
+    .audio-options { margin-top: 16px; display: grid; gap: 18px; }
+    .audio-options label { color: var(--soft); font-size: 13px; }
+    .audio-options select { margin-left: 8px; }
+    .audio-bands { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 8px; }
+    .audio-band { text-align: center; display: grid; gap: 8px; justify-items: center; padding: 10px 0; background: var(--input); border-radius: 12px; }
+    .audio-band strong { color: var(--text); white-space: nowrap; }
+    .audio-band output { color: var(--warm); font-variant-numeric: tabular-nums; }
+    .audio-band input { writing-mode: vertical-lr; direction: rtl; width: 30px; height: 112px; padding: 0; accent-color: var(--accent); }
+    .normalize-row { align-items: flex-start; }
+    .normalize-row strong { color: var(--text); display: block; }
+    .normalize-row input { margin-top: 2px; flex: none; }
+    @media (max-width: 590px) {
+      .library-head .tab-switch { font-size: 13px; }
+      .library-head .tab-switch svg { display: none; }
+      .track { gap: 6px; }
+      .track .art { width: 30px; height: 30px; }
+      .preset-form { flex-wrap: wrap; }
+      .preset-form input { min-width: 150px; }
+      .audio-band { font-size: 12px; }
+    }
     #themeSwitch {
       width: 66px; height: 34px; border-radius: 20px; flex: none; position: relative; gap: 0;
       color: var(--soft); background: var(--panel); border: 1px solid var(--line);
@@ -290,6 +334,22 @@
     @media (prefers-reduced-motion: reduce) {
       *, #themeSwitch::before, .playing .label, .playing .meter i { animation: none; transition: none; }
     }
+    textarea { resize:vertical; min-height:86px; padding:11px 13px; background:var(--input); color:var(--text); font:inherit; border:1px solid var(--line); border-radius:12px }
+    textarea:focus { outline:2px solid var(--warm) }
+    .shared { margin-bottom:12px; color:var(--warm); font-size:14px }
+    .obs-tools { display:none }
+    :root.obs { --base:#0b0e1d; --panel:#161a30; --input:#0f1225; --line:#303653; --soft:#adb4d4; --accent:#b29bff; --warm:#e5a2ff }
+    :root.obs[data-theme=light] { --base:#eff1ff; --panel:#fff; --input:#f6f5ff; --line:#d8d9ee; --soft:#616582; --accent:#b198ff; --warm:#6539b8 }
+    .obs .player { background:radial-gradient(ellipse at top right,#a43989,transparent 56%),linear-gradient(120deg,#152453,#382172); color:#fff }
+    :root.obs[data-theme=light] .player { background:radial-gradient(ellipse at top right,#ffc2eb,transparent 58%),linear-gradient(120deg,#d8e7ff,#e9ddff); color:#191c36 }
+    .obs .label,.obs .primary,.obs .transport #pause { background:linear-gradient(112deg,#81baff,#c399ff 55%,#ff9bd6);color:#15102a }
+    .obs .primary:hover,.obs .transport #pause:hover { background:#edaaff }
+    .obs .obs-tools { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:18px; padding:12px 16px; border:1px solid var(--line); border-radius:16px; background:var(--panel); font-size:13px; color:var(--soft) }
+    .obs-tools a { padding:8px 13px; color:var(--warm); text-decoration:none; border:1px solid var(--line); border-radius:10px; cursor:grab; font-weight:600 }
+    .obs-tools a:hover { border-color:var(--warm) }
+    .obs-tools summary { cursor:pointer }
+    .obs-tools details { flex:1; min-width:200px }
+    .obs-tools p { padding-top:8px }
   </style>
 </head>
 <body>
@@ -306,6 +366,13 @@
         </button>
       </div>
     </header>
+    <aside class="obs-tools">
+      <strong>Перетащи в OBS</strong>
+      <a href="/sources/Audio.html?layer-name=DSBot%20Music&amp;layer-width=16&amp;layer-height=16" draggable="true" onclick="return false">⠿　Звук</a>
+      <a href="/sources/Vinyl.html?layer-name=Vinyl&amp;layer-width=520&amp;layer-height=128" draggable="true" onclick="return false">⠿　Винил и трек</a>
+      <details><summary>Как добавить в микшер</summary>
+      <p>В свойствах «DSBot Music» включи «Управлять звуком через OBS». Можно также перетащить файлы из папки DSBot / OBS. Выбери один способ, чтобы звук не дублировался.</p></details>
+    </aside>
     <main>
       <div class="left">
         <section class="panel player" id="player" aria-label="Плеер">
@@ -322,6 +389,10 @@
               <span data-icon="music"></span>
               <span id="statusText" class="ellipsize"></span>
               <button id="shuffle" class="icon-btn" hidden><span data-icon="shuffle"></span></button>
+            </div>
+            <div class="row player-actions">
+              <button type="button" id="currentFavorite" class="favorite" aria-label="Добавить в избранное" hidden><span data-icon="heart"></span></button>
+              <button type="button" id="openAudio"><span data-icon="sliders"></span>Звук</button>
             </div>
           </div>
           <div class="row timeline">
@@ -359,16 +430,21 @@
               <button class="primary" id="startFolders"><span data-icon="play"></span>Запустить</button>
             </div>
             <p class="help">«Запустить» заменит основной эфир. Заказы из чата сохранятся.</p>
+            <button type="button" id="openPresets" class="presets-open"><span data-icon="bookmark"></span>Мои подборки</button>
           </div>
           <form id="remote" class="source-body input-block" hidden>
             <h2>Музыка с YouTube и ВК</h2>
-            <input id="remoteQuery" placeholder="Ссылка на трек, плейлист или название" aria-label="Ссылка или запрос" required>
+            <textarea id="remoteQuery" rows="3" placeholder="Ссылки на треки и плейлисты — по одной на строку. Для поиска введи название." aria-label="Ссылки или запрос" required></textarea>
             <div class="row form-actions">
               <select id="remoteOrder" aria-label="Порядок треков по ссылке">
                 <option value="seq">По порядку</option>
                 <option value="shuf">Вперемешку</option>
               </select>
               <button class="primary"><span data-icon="play"></span>Запустить</button>
+            </div>
+            <div class="row split form-actions">
+              <button type="button" class="pick" id="createLinks">＋ Создать подборку</button>
+              <button type="button" class="pick" id="browseLinks"><span data-icon="bookmark"></span>Мои подборки</button>
             </div>
           </form>
           <form id="add" class="source-body input-block" hidden>
@@ -391,9 +467,11 @@
           <div class="row library-head">
             <button class="tab-switch" data-panel="queueList" aria-pressed="true">Очередь <span id="queueCount">0</span></button>
             <button class="tab-switch" data-panel="historyList" aria-pressed="false"><span data-icon="history"></span>История</button>
+            <button class="tab-switch" data-panel="favoriteList" aria-pressed="false"><span data-icon="heart"></span>Избранное</button>
           </div>
           <div id="queueList" class="library-body"></div>
           <div id="historyList" class="library-body" hidden></div>
+          <div id="favoriteList" class="library-body" hidden></div>
           <div class="row split library-foot">
             <span id="listNote"></span>
             <button id="clear" class="clear danger"><span data-icon="trash"></span>Очистить очередь</button>
@@ -402,6 +480,46 @@
       </aside>
     </main>
   </div>
+
+  <dialog id="presetsDialog" aria-labelledby="presetsTitle">
+    <div class="row split">
+      <h2 id="presetsTitle">Мои подборки</h2>
+      <button type="button" class="icon-btn" data-close="presetsDialog" aria-label="Закрыть"><span data-icon="x"></span></button>
+    </div>
+    <form id="presetForm" class="row preset-form">
+      <input id="presetName" class="grow" placeholder="Название подборки" aria-label="Название подборки" maxlength="60" required>
+      <button type="submit" class="primary" id="savePreset"><span data-icon="bookmark"></span>Сохранить выбор</button>
+    </form>
+    <p id="presetHint" class="help"></p>
+    <div class="preset-list" id="presetList"></div>
+  </dialog>
+
+  <dialog id="audioDialog" aria-labelledby="audioTitle">
+    <div class="row split">
+      <h2 id="audioTitle">Эквалайзер и громкость</h2>
+      <button type="button" class="icon-btn" data-close="audioDialog" aria-label="Закрыть"><span data-icon="x"></span></button>
+    </div>
+    <form id="audioForm" class="audio-options">
+      <label>Пресет
+        <select id="eqPreset">
+          <option value="flat">Ровный</option>
+          <option value="bass">Больше баса</option>
+          <option value="voice">Вокал</option>
+          <option value="bright">Ярче</option>
+          <option value="custom">Ручной</option>
+        </select>
+      </label>
+      <div id="audioBands" class="audio-bands"></div>
+      <label class="row normalize-row">
+        <input id="normalize" type="checkbox">
+        <span><strong>Нормализация громкости</strong>Сглаживает разницу между тихими и громкими фрагментами.</span>
+      </label>
+      <div class="row split">
+        <p class="help">Для прямого эфира настройки применятся со следующего трека.</p>
+        <button type="submit" id="applyAudio" class="primary">Применить</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="picker" aria-labelledby="pickerTitle">
     <div class="row split">
@@ -441,6 +559,10 @@
   <script>
     const $ = id => document.getElementById(id);
     const paths = {
+      heart: 'M20.8 4.8a5.4 5.4 0 0 0-7.6 0L12 6l-1.2-1.2a5.4 5.4 0 1 0-7.6 7.6l1.2 1.2L12 21l7.6-7.4 1.2-1.2a5.4 5.4 0 0 0 0-7.6Z',
+      sliders: 'M5 3v6m0 4v8M12 3v12m0 4v2m7-18v2m0 4v12M2 9h6v4H2zm7 6h6v4H9zm7-10h6v4h-6z',
+      bookmark: 'M5 4h14v17l-7-5-7 5z',
+      grip: 'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01',
       moon: 'M20.5 14.5A9 9 0 0 1 9.5 3.4a9 9 0 1 0 11 11.1Z',
       sun: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
       wave: 'M3 10v4m4.5-9v14M12 3v18m4.5-14v10M21 10v4',
@@ -525,6 +647,10 @@
     function toast(message, error = false) {
       clearTimeout(toastTimer);
       const note = $('toast');
+      if (error && $('presetsDialog').open) {
+        $('presetHint').textContent = message;
+        $('presetHint').setAttribute('role', 'alert');
+      }
       note.classList.toggle('error', error);
       note.textContent = message;
       note.hidden = false;
@@ -563,6 +689,7 @@
             $(item.dataset.panel).hidden = item !== tab;
           }
           updateListFooter();
+          if (tab.dataset.panel === 'favoriteList') refreshLibrary();
         };
       }
     }
@@ -583,35 +710,149 @@
       return (hours ? hours + ':' + String(minutes).padStart(2, '0') : minutes) + ':' + tail;
     }
 
-    let lastQueue, lastHistory, latest, requestNumber = 0;
-    function renderTracks(list, items, history) {
+    let lastQueue, lastHistory, latest, requestNumber = 0, queueLimit = 30, dragging = null;
+    let savedLibrary = {favorites: [], presets: []}, libraryRequest = 0;
+    const favoriteTitle = active => active ? 'Убрать из избранного' : 'Добавить в избранное';
+    function setFavoriteButton(button, active) {
+      button.setAttribute('aria-pressed', String(active));
+      button.setAttribute('aria-label', favoriteTitle(active));
+      button.title = favoriteTitle(active);
+    }
+    async function libraryAction(route, body, button) {
+      const result = await apiAction('/api/' + route, body, button);
+      if (result) await refreshLibrary();
+      return result;
+    }
+    async function refreshLibrary() {
+      const request = ++libraryRequest;
+      try {
+        const reply = await fetch('/api/library');
+        if (!reply.ok) throw new Error();
+        const data = await reply.json();
+        if (request !== libraryRequest) return;
+        savedLibrary = data;
+        renderTracks($('favoriteList'), data.favorites, 'favorite');
+        renderPresets();
+        updateListFooter();
+      } catch {
+        if (request === libraryRequest) toast('Не удалось загрузить избранное и подборки.', true);
+      }
+    }
+    $('currentFavorite').onclick = () => {
+      if (latest?.current_uid) libraryAction('favorites', {uid: latest.current_uid, action: 'toggle'}, $('currentFavorite'));
+    };
+
+    async function moveTrack(uid, anchor, after) {
+      const result = await apiAction('/api/reorder', {uid, anchor, after});
+      if (!result) await fetchStatus();
+      return result;
+    }
+    function resetDrag() {
+      dragging = null;
+      for (const row of $('queueList').querySelectorAll('.drop-before, .drop-after, .dragging')) {
+        row.classList.remove('drop-before', 'drop-after', 'dragging');
+      }
+    }
+    function addDrag(row, grip, items, index) {
+      const uid = items[index].uid;
+      grip.draggable = true;
+      grip.addEventListener('dragstart', event => {
+        dragging = uid;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', String(uid));
+        row.classList.add('dragging');
+      });
+      grip.addEventListener('dragend', resetDrag);
+      const below = event => event.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2;
+      row.addEventListener('dragover', event => {
+        if (dragging === null || dragging === uid) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        row.classList.toggle('drop-before', !below(event));
+        row.classList.toggle('drop-after', below(event));
+      });
+      row.addEventListener('dragleave', event => {
+        if (!row.contains(event.relatedTarget)) row.classList.remove('drop-before', 'drop-after');
+      });
+      row.addEventListener('drop', event => {
+        if (dragging === null || dragging === uid) return;
+        event.preventDefault();
+        const moved = dragging;
+        resetDrag();
+        moveTrack(moved, uid, below(event));
+      });
+      grip.onkeydown = async event => {
+        if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        const down = event.key === 'ArrowDown';
+        const target = items[index + (down ? 1 : -1)];
+        if (target && await moveTrack(uid, target.uid, down)) {
+          $('queueList').querySelector('[data-track="' + uid + '"] .grip')?.focus();
+        }
+      };
+    }
+    function renderTracks(list, items, mode) {
       const fragment = document.createDocumentFragment();
       if (!items.length) {
-        const empty = element('div', 'empty', history ? 'Здесь появятся сыгранные треки' : 'Очередь пуста');
-        empty.prepend(icon(history ? 'history' : 'queue'));
+        const messages = {queue: 'Очередь пуста', history: 'Здесь появятся сыгранные треки',
+                          favorite: 'Нажми сердечко рядом с треком, чтобы сохранить его'};
+        const empty = element('div', 'empty', messages[mode]);
+        empty.prepend(icon(mode === 'favorite' ? 'heart' : mode));
         fragment.append(empty);
       }
-      const colors = ['#ff9668', '#b69bff', '#7ac9f4', '#78d3b6', '#f3bd76', '#e58db6'];
+      const colors = document.documentElement.classList.contains('obs')
+        ? ['#94acff','#c49aff','#f59ad6','#82ccff','#a4a1ff','#ffa9ce']
+        : ['#ff9668', '#b69bff', '#7ac9f4', '#78d3b6', '#f3bd76', '#e58db6'];
       items.forEach((track, i) => {
         const row = element('div', 'row track');
+        row.dataset.track = track.uid;
         const art = element('span', 'art');
         art.style.setProperty('--tone', colors[i % colors.length]);
         art.append(icon(track.is_local ? 'music' : 'link'));
         row.append(element('span', 'number', i + 1), art, twoLines(track.title, track.requester));
         if (track.duration > 0) row.append(element('span', '', formatDuration(track.duration)));
-        if (history) {
-          row.append(iconButton('queuePlus', 'Поставить следующим', () => apiAction('/api/history_play', {uid: track.uid})));
+        const actions = element('div', 'row track-actions');
+        if (mode === 'history') {
+          actions.append(iconButton('queuePlus', 'Поставить следующим', () => apiAction('/api/history_play', {uid: track.uid})));
         }
+        if (mode === 'favorite') {
+          actions.append(iconButton('queuePlus', 'Поставить следующим', () => libraryAction('favorites', {uid: track.uid, action: 'play'})));
+        }
+        const heart = iconButton('heart', favoriteTitle(track.favorite), () => libraryAction(
+          'favorites', {uid: track.uid, action: mode === 'favorite' ? 'remove' : 'toggle'}, heart));
+        heart.classList.add('favorite');
+        setFavoriteButton(heart, track.favorite);
+        actions.append(heart);
+        if (mode === 'queue') {
+          const grip = iconButton('grip', 'Перетащить трек или переместить стрелками', () => {});
+          grip.classList.add('grip');
+          addDrag(row, grip, items, i);
+          actions.append(grip);
+        }
+        row.append(actions);
         fragment.append(row);
       });
+      if (mode === 'queue' && items.length < latest.queue_count && queueLimit < 300) {
+        const more = element('button', 'more secondary', 'Показать ещё');
+        more.onclick = () => {
+          queueLimit = Math.min(300, queueLimit + 30);
+          fetchStatus();
+        };
+        fragment.append(more);
+      }
+      const focus = list.contains(document.activeElement) ? document.activeElement.closest('[data-track]')?.dataset.track : null;
+      const scroll = list.scrollTop;
       list.replaceChildren(fragment);
+      list.scrollTop = scroll;
+      if (focus && mode === 'queue') list.querySelector('[data-track="' + focus + '"] .grip')?.focus({preventScroll:true});
     }
     function updateListFooter() {
       if (!latest) return;
-      const history = $('queueList').hidden;
-      $('clear').hidden = history;
-      $('listNote').textContent = history ? 'В истории до 30 треков' :
-        latest.queue_count > 30 ? 'Показаны первые 30' : '';
+      $('clear').hidden = $('queueList').hidden;
+      const visibleCount = latest.queue_preview.length;
+      $('listNote').textContent = !$('favoriteList').hidden ? 'Сохранено треков: ' + savedLibrary.favorites.length :
+        !$('historyList').hidden ? 'В истории до 30 треков' :
+        latest.queue_count > visibleCount ? 'Показаны первые ' + visibleCount : '';
     }
 
     let selected = [], draft = [], directory = null, browseNumber = 0;
@@ -780,19 +1021,149 @@
     wireQuery($('remote'), $('remoteQuery'), '/api/play_remote', () => ({shuffle: $('remoteOrder').value === 'shuf'}));
     wireQuery($('add'), $('adminQuery'), '/api/admin_add', () => ({position: $('adminPos').value}));
 
+    document.querySelectorAll('[data-close]').forEach(button => {
+      button.onclick = () => $(button.dataset.close).close();
+    });
+    function renderPresets() {
+      const list = $('presetList');
+      list.replaceChildren();
+      if (!savedLibrary.presets.length) {
+        list.append(element('p', 'empty', 'Сохранённых подборок пока нет'));
+        return;
+      }
+      for (const item of savedLibrary.presets) {
+        const row = element('div', 'row preset-row');
+        row.append(icon('bookmark'), twoLines(item.name, (item.links ? 'Ссылок: ' + item.links.length : 'Папок: ' + item.paths.length) + (item.shuffle ? ' · вперемешку' : ' · по порядку')));
+        const choose = iconButton(item.links ? 'link' : 'folder', 'Открыть подборку', () => {
+          document.querySelector(item.links ? '[data-panel="remote"]' : '[data-panel="local"]').click();
+          if (item.links) {
+            $('remoteQuery').value = item.links.join('\n');
+            $('remoteOrder').value = item.shuffle ? 'shuf' : 'seq';
+            $('presetsDialog').close();
+            return;
+          }
+          selected = item.paths.slice();
+          $('folderOrder').value = item.shuffle ? 'shuf' : 'seq';
+          renderSelection();
+          $('presetsDialog').close();
+        });
+        const start = iconButton('play', 'Запустить подборку', async () => {
+          const result = await apiAction('/api/presets', {id:item.id, action:'play'}, start);
+          if (result) choose.click();
+        });
+        const append = iconButton('queuePlus', 'Добавить подборку в очередь', () =>
+          apiAction('/api/presets', {id:item.id, action:'append'}, append));
+        const remove = iconButton('trash', 'Удалить подборку', () =>
+          libraryAction('presets', {id:item.id, action:'remove'}, remove));
+        remove.classList.add('danger');
+        row.append(choose, start, append, remove);
+        list.append(row);
+      }
+    }
+    let presetLinks = null;
+    function openLinks(create) {
+      presetLinks = $('remoteQuery').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      if (create && !presetLinks.length) {
+        $('remoteQuery').focus();
+        return toast('Сначала вставь ссылки на треки или плейлисты.', true);
+      }
+      $('presetForm').hidden = !create;
+      $('presetHint').textContent = create ? 'Ссылок в подборке: ' + presetLinks.length : '';
+      $('presetName').value = '';
+      $('savePreset').disabled = false;
+      $('presetsTitle').textContent = create ? 'Создать подборку' : 'Мои подборки';
+      $('presetsDialog').showModal();
+      if (create) $('presetName').focus();
+      refreshLibrary();
+    }
+    $('createLinks').onclick = () => openLinks(true);
+    $('browseLinks').onclick = () => openLinks(false);
+    $('openPresets').onclick = () => {
+      presetLinks = null;
+      $('presetsTitle').textContent = 'Мои подборки';
+      $('presetForm').hidden = false;
+      $('presetName').value = '';
+      $('savePreset').disabled = !selected.length;
+      $('presetHint').textContent = selected.length ? 'Папок в текущем выборе: ' + selected.length : 'Выбери папки, чтобы сохранить новую подборку.';
+      $('presetsDialog').showModal();
+      refreshLibrary();
+    };
+    $('presetForm').onsubmit = async event => {
+      event.preventDefault();
+      const result = await libraryAction('presets', {
+        action: 'save', name: $('presetName').value, paths: selected, links: presetLinks,
+        shuffle: $(presetLinks ? 'remoteOrder' : 'folderOrder').value === 'shuf'
+      }, $('savePreset'));
+      if (result) {
+        $('presetName').value = '';
+        if (presetLinks) {
+          $('presetForm').hidden = true;
+          $('presetsTitle').textContent = 'Мои подборки';
+          $('presetHint').textContent = 'Сохранено. Нажми ▶ рядом с названием, чтобы запустить.';
+          $('presetList').scrollTop = $('presetList').scrollHeight;
+        }
+      }
+    };
+
+    const eqPresets = {flat:[0,0,0,0,0], bass:[5,3,0,-1,0], voice:[-3,-1,3,4,0], bright:[0,0,0,3,5]};
+    const sliders = ['60 Гц', '250 Гц', '1 кГц', '4 кГц', '12 кГц'].map((frequency, index) => {
+      const band = element('label', 'audio-band');
+      const control = element('input');
+      Object.assign(control, {type:'range', min:-9, max:9, step:1, value:0, id:'band'+index});
+      control.setAttribute('aria-label', frequency);
+      const output = element('output');
+      output.htmlFor = control.id;
+      band.append(element('strong', '', frequency), control, output);
+      $('audioBands').append(band);
+      control.oninput = updateBands;
+      return {control, output};
+    });
+    function readBands() {
+      return sliders.map(({control}) => Number(control.value));
+    }
+    function updateBands() {
+      for (const {control, output} of sliders) {
+        const gain = Number(control.value);
+        output.textContent = (gain > 0 ? '+' : '') + gain + ' дБ';
+      }
+      const bands = readBands();
+      $('eqPreset').value = Object.keys(eqPresets).find(preset => bands.every((gain,i) => gain === eqPresets[preset][i])) ?? 'custom';
+    }
+    function setBands(bands) {
+      sliders.forEach(({control}, index) => { control.value = bands[index]; });
+      updateBands();
+    }
+    $('eqPreset').onchange = () => {
+      const bands = eqPresets[$('eqPreset').value];
+      if (bands) setBands(bands);
+    };
+    $('openAudio').onclick = () => {
+      setBands(latest?.audio?.bands || eqPresets.flat);
+      $('normalize').checked = Boolean(latest?.audio?.normalize);
+      $('audioDialog').showModal();
+    };
+    $('audioForm').onsubmit = async event => {
+      event.preventDefault();
+      if (await apiAction('/api/audio', {bands: readBands(), normalize: $('normalize').checked}, $('applyAudio'))) {
+        $('audioDialog').close();
+      }
+    };
+
     async function fetchStatus() {
       const number = ++requestNumber;
       try {
-        const res = await fetch('/api/status', {cache: 'no-store'});
+        const res = await fetch('/api/status?limit=' + queueLimit, {cache: 'no-store'});
         if (!res.ok) throw new Error();
         const d = await res.json();
         if (number !== requestNumber) return;
         latest = d;
         $('account').classList.toggle('connected', d.online);
-        $('account').title = d.online ? 'Подключён к Discord' : 'Подключение к Discord';
+        $('account').title = document.documentElement.classList.contains('obs') ? d.bot_name : d.online ? 'Подключён к Discord' : 'Подключение к Discord';
         $('botName').textContent = d.bot_name;
         $('voiceChannel').textContent = $('voiceChannel').title = d.voice_channel;
         $('currentTrack').textContent = $('currentTrack').title = d.current_track;
+        $('currentFavorite').hidden = !d.current_uid;
+        setFavoriteButton($('currentFavorite'), Boolean(d.current_favorite));
         $('statusText').textContent = (d.playing || d.paused) && d.current_origin ? d.current_origin : d.status_text;
         $('statusText').title = d.status_text + ' · ' + d.source_type;
         $('shuffle').hidden = !d.local_active;
@@ -822,14 +1193,14 @@
           selectionInitialized = true;
           renderSelection();
         }
-        const queueKey = JSON.stringify(d.queue_preview);
+        const queueKey = JSON.stringify([d.queue_preview, d.queue_count, queueLimit]);
         const historyKey = JSON.stringify(d.history);
-        if (queueKey !== lastQueue) {
-          renderTracks($('queueList'), d.queue_preview, false);
+        if (dragging === null && queueKey !== lastQueue) {
+          renderTracks($('queueList'), d.queue_preview, 'queue');
           lastQueue = queueKey;
         }
         if (historyKey !== lastHistory) {
-          renderTracks($('historyList'), d.history, true);
+          renderTracks($('historyList'), d.history, 'history');
           lastHistory = historyKey;
         }
         updateListFooter();
@@ -842,6 +1213,9 @@
     }
     fetchStatus();
     setInterval(fetchStatus, 1000);
+    window.addEventListener('focus', () => {
+      if ($('presetsDialog').open) refreshLibrary();
+    });
   </script>
 </body>
 </html>

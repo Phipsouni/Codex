@@ -73,18 +73,89 @@ def prepare():
     marker.write_text(digest, encoding="ascii")
 
 
+def choose_mode():
+    import tkinter as tk
+    root = tk.Tk()
+    root.title("DSBot  /  Studio")
+    root.configure(bg="#101326")
+    root.resizable(False, False)
+    result = []
+    title = tk.Label(root, text="Что запустить?", font=("Segoe UI", 19, "bold"),
+                     bg="#101326", fg="white")
+    title.pack(pady=22)
+    box = tk.Frame(root, bg="#101326")
+    box.pack(padx=28, pady=(0, 24))
+
+    def select(key):
+        if key in ("both", "back"):
+            render(key == "both")
+        else:
+            result.append(key)
+            root.destroy()
+
+    def render(both=False):
+        for button in box.winfo_children():
+            button.destroy()
+        title.config(text="Как играть музыку?" if both else "Что запустить?")
+        choices = ([("Совместно   ·   одна очередь", "shared"),
+                    ("Отдельно   ·   две очереди", "separate"), ("← Назад", "back")]
+                   if both else [("Discord-бот", "discord"), ("Плеер OBS", "obs"),
+                                 ("Discord + OBS", "both")])
+        for (label, key), color in zip(choices, ("#354baf", "#693ac0", "#993677")):
+            tk.Button(box, text=label, width=31, pady=11, relief="flat", cursor="hand2",
+                      font=("Segoe UI", 12), bg=color, fg="white", activebackground="#decfff",
+                      command=lambda k=key: select(k)).pack(pady=5)
+
+    render()
+    root.eval("tk::PlaceWindow . center")
+    root.mainloop()
+    return result[0] if result else None
+
+
+def run_modes(mode, args):
+    import socket
+    modes = ["obs", "discord"] if mode == "separate" else [mode]
+    for port in ([8765] if mode == "discord" else [18765] if mode == "obs" else [8765, 18765]):
+        with socket.socket() as check:
+            try:
+                check.bind(("127.0.0.1", port))
+            except OSError:
+                raise RuntimeError(f"Порт {port} занят. Закройте предыдущий экземпляр плеера.")
+    children = {}
+    try:
+        while True:
+            for key in modes:
+                child = children.get(key)
+                if child is None:
+                    children[key] = subprocess.Popen([str(PYTHON), "Bot.py", "--worker", key, *args], cwd=ROOT)
+                elif child.poll() is not None:
+                    if child.returncode == 75:
+                        print("Нет связи с Discord. Повтор через 10 секунд…", flush=True)
+                        time.sleep(10)
+                        args = []
+                        del children[key]
+                    elif len(modes) > 1:
+                        print(f"{key} остановлен. Второй плеер продолжает работу.", flush=True)
+                        modes = [other for other in modes if other != key]
+                        break
+                    else:
+                        return child.returncode
+            time.sleep(.4)
+    finally:
+        for child in children.values():
+            if child.poll() is None:
+                child.terminate()
+
+
 def main():
     try:
+        args = sys.argv[1:]
+        mode = "discord" if "--setup" in args else choose_mode()
+        if not mode:
+            return 0
         prepare()
         prepare_audio()
-        args = sys.argv[1:]
-        while True:
-            result = subprocess.run([str(PYTHON), "Bot.py", *args], cwd=ROOT)
-            if result.returncode != 75:
-                return result.returncode
-            print("Нет связи с Discord. Повтор через 10 секунд…", flush=True)
-            time.sleep(10)
-            args = []
+        return run_modes(mode, args)
     except KeyboardInterrupt:
         return 0
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:

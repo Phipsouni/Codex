@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DSBot Music</title>
+<style>html,body{background:transparent;margin:0}</style>
+<script>
+const audio = new AudioContext({sampleRate:48000});
+let next = 0;
+function connect(){
+  const socket = new WebSocket('ws://127.0.0.1:18765/pcm');
+  socket.binaryType = 'arraybuffer';
+  socket.onclose = () => setTimeout(connect,1500);
+  socket.onmessage = ({data}) => {
+    if(audio.state !== 'running'){audio.resume();return}
+    const now = audio.currentTime;
+    if(next > now+.35) return;
+    if(next < now+.01) next = now+.12;
+    const samples = new Int16Array(data);
+    const buffer = audio.createBuffer(2,samples.length/2,48000);
+    for(let ch=0;ch<2;ch++){
+      const out = buffer.getChannelData(ch);
+      for(let i=0;i<out.length;i++) out[i] = samples[2*i+ch]/32768;
+    }
+    const node = audio.createBufferSource();
+    node.buffer = buffer;
+    node.connect(audio.destination);
+    node.start(next);
+    next += buffer.duration;
+  };
+}
+connect();
+</script>
