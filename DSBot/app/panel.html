@@ -334,8 +334,20 @@
     @media (prefers-reduced-motion: reduce) {
       *, #themeSwitch::before, .playing .label, .playing .meter i { animation: none; transition: none; }
     }
-    textarea { resize:vertical; min-height:86px; padding:11px 13px; background:var(--input); color:var(--text); font:inherit; border:1px solid var(--line); border-radius:12px }
-    textarea:focus { outline:2px solid var(--warm) }
+    .platforms { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; font-size:14px; font-weight:600 }
+    .platforms span { display:inline-flex; align-items:center; gap:6px }
+    .platforms svg { stroke:none; width:21px; height:21px }
+    .platforms span:last-child svg { width:26px }
+    #sources button { white-space:normal; line-height:1.15; min-width:0 }
+    #sources [data-panel="remote"] { flex:1.35 }
+    @media(max-width:480px){ .platforms { font-size:12px;gap:6px 10px } .platforms span {gap:4px} }
+    #linkFields { display:grid;gap:8px;max-height:218px;overflow-y:auto;padding:4px;margin:-4px }
+    #linkFields .row { gap:8px }
+    #linkFields .number { min-width:24px;font-size:13px;text-align:center;font-variant-numeric:tabular-nums;color:var(--soft) }
+    #linkFields .empty-link .number { color:var(--warm);font-size:20px }
+    #linkFields .empty-link input { border-style:dashed }
+    #linkFields .empty-link button { visibility:hidden }
+    #linkFields input:focus { border-style:solid;outline:2px solid var(--warm);outline-offset:1px }
     .shared { margin-bottom:12px; color:var(--warm); font-size:14px }
     .obs-tools { display:none }
     :root.obs { --base:#0b0e1d; --panel:#161a30; --input:#0f1225; --line:#303653; --soft:#adb4d4; --accent:#b29bff; --warm:#e5a2ff }
@@ -438,7 +450,7 @@
         <section class="panel sources" aria-label="Источники музыки">
           <div class="row tabs" id="sources">
             <button data-panel="local" aria-pressed="true"><span data-icon="folder"></span>Папки</button>
-            <button data-panel="remote" aria-pressed="false"><span data-icon="link"></span>YouTube / ВК</button>
+            <button data-panel="remote" aria-pressed="false"><span data-icon="link"></span>Музыка по ссылке</button>
             <button data-panel="add" aria-pressed="false"><span data-icon="add"></span>Добавить трек</button>
           </div>
           <div class="source-body" id="local">
@@ -459,8 +471,12 @@
             <button type="button" id="openPresets" class="presets-open"><span data-icon="bookmark"></span>Мои подборки</button>
           </div>
           <form id="remote" class="source-body input-block" hidden>
-            <h2>Музыка с YouTube и ВК</h2>
-            <textarea id="remoteQuery" rows="3" placeholder="Ссылки на треки и плейлисты — по одной на строку. Для поиска введи название." aria-label="Ссылки или запрос" required></textarea>
+            <div class="platforms" role="group" aria-label="Музыкальные сервисы">
+              <span><svg aria-hidden="true" viewBox="0 0 24 24"><rect fill="#ff2338" y="4" width="24" height="16" rx="5"/><path fill="white" d="M10 8v8l7-4z"/></svg>YouTube</span>
+              <span><svg aria-hidden="true" viewBox="0 0 24 24"><rect width="24" height="24" rx="7" fill="#0077ff"/><path fill="white" d="M3 7h3c.3 4 2.2 6.4 4 7V7h2.8v4c2-.2 4-2.4 4.5-4h3a10 10 0 0 1-4.1 5.2A10 10 0 0 1 21 18h-3.3c-.7-2-2.7-4-4.9-4.1V18C6.9 18 3.5 13.9 3 7Z"/></svg>ВКонтакте</span>
+              <span><svg aria-hidden="true" viewBox="0 0 30 24"><path fill="#ff6900" d="M13 5a8 8 0 0 1 11 6 4.5 4.5 0 1 1 1 9H13Z"/><path stroke="#ff6900" stroke-width="2" fill="none" d="M1 14v3m3-6v8m3-10v10m3-12v12"/></svg>SoundCloud</span>
+            </div>
+            <div id="linkFields" role="group" aria-label="Ссылки на треки и плейлисты"></div>
             <div class="row form-actions">
               <select id="remoteOrder" aria-label="Порядок треков по ссылке">
                 <option value="seq">По порядку</option>
@@ -1065,21 +1081,96 @@
       const result = await apiAction('/api/toggle_shuffle', {}, $('shuffle'));
       if (result) $('folderOrder').value = latest.local_shuffle ? 'shuf' : 'seq';
     };
-    function wireQuery(form, field, url, options) {
+    const fields = $('linkFields');
+    const linkValues = () => Array.from(fields.querySelectorAll('input'), field => field.value.trim()).filter(Boolean);
+    function addLink(value = '') {
+      const row = element('div','row');
+      const input = element('input','grow');
+      input.value = value;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      const remove = iconButton('x','Убрать ссылку', () => {
+        const next = row.nextElementSibling || row.previousElementSibling;
+        row.remove();
+        syncLinks();
+        (next || fields.lastElementChild).querySelector('input').focus();
+      });
+      row.append(element('span','number'),input,remove);
+      fields.append(row);
+    }
+    function syncLinks() {
+      const last = fields.lastElementChild;
+      if (!last || (last.querySelector('input').value.trim() && fields.childElementCount<100)) addLink();
+      let n = 0;
+      for (const row of fields.children) {
+        const [index,input,remove] = row.children;
+        const empty = !input.value.trim();
+        row.classList.toggle('empty-link',empty);
+        index.textContent = empty ? '+' : String(++n);
+        input.placeholder = row===fields.firstElementChild ? 'Ссылка на трек, плейлист или название' : 'Ещё одна ссылка';
+        input.setAttribute('aria-label',empty ? input.placeholder : 'Ссылка ' + n);
+        remove.tabIndex = -1;
+        remove.setAttribute('aria-label','Убрать ссылку ' + n);
+      }
+    }
+    function setLinks(values) {
+      fields.replaceChildren();
+      values.forEach(value=>addLink(value));
+      syncLinks();
+      fields.scrollTop=0;
+    }
+    fields.addEventListener('input',event=>{
+      const row=event.target.parentElement;
+      const atEnd=row===fields.lastElementChild;
+      if (!event.target.value.trim() && row.nextElementSibling===fields.lastElementChild
+          && !fields.lastElementChild.querySelector('input').value.trim()) fields.lastElementChild.remove();
+      syncLinks();
+      if(atEnd && row.nextElementSibling) fields.scrollTop=fields.scrollHeight;
+    });
+    fields.addEventListener('focusout',event=>{
+      const row=event.target.parentElement;
+      if(event.target.tagName==='INPUT' && !event.target.value.trim() && row!==fields.lastElementChild){
+        setTimeout(()=>{
+          if(fields.contains(row) && !row.contains(document.activeElement) && !event.target.value.trim()){
+            row.remove();
+            syncLinks();
+          }
+        },0);
+      }
+    });
+    fields.addEventListener('paste',event=>{
+      if(event.target.tagName!=='INPUT') return;
+      const urls=event.clipboardData.getData('text').trim().split(/\s+/);
+      if(urls.length<2 || !urls.every(s=>/^https?:\/\//i.test(s))) return;
+      event.preventDefault();
+      const inputs=Array.from(fields.querySelectorAll('input'));
+      const offset=inputs.indexOf(event.target);
+      const filled=list=>list.map(input=>input.value.trim()).filter(Boolean);
+      const before=filled(inputs.slice(0,offset));
+      const values=[...before,...urls,...filled(inputs.slice(offset+1))];
+      if(values.length>100) return toast('Можно добавить до 100 ссылок.',true);
+      setLinks(values);
+      fields.children[Math.min(before.length+urls.length,fields.childElementCount-1)].querySelector('input').focus();
+    });
+    setLinks([]);
+    function wireQuery(form, read, clear, url, options) {
       form.onsubmit = async event => {
         event.preventDefault();
-        const query = field.value.trim();
-        if (!query) return;
-        const button = form.querySelector('button');
+        const query = read();
+        if (!query) return form.querySelector('input').focus();
+        const button = form.querySelector('button.primary');
+        if(button.disabled) return;
         const title = button.lastChild.textContent;
         button.lastChild.textContent = 'Загрузка…';
         const result = await apiAction(url, {query, ...options()}, button);
         button.lastChild.textContent = title;
-        if (result && query === field.value.trim()) field.value = '';
+        if (result && query === read()) clear();
       };
     }
-    wireQuery($('remote'), $('remoteQuery'), '/api/play_remote', () => ({shuffle: $('remoteOrder').value === 'shuf'}));
-    wireQuery($('add'), $('adminQuery'), '/api/admin_add', () => ({position: $('adminPos').value}));
+    wireQuery($('remote'), () => linkValues().join('\n'), () => setLinks([]),
+      '/api/play_remote', () => ({shuffle: $('remoteOrder').value === 'shuf'}));
+    wireQuery($('add'), () => $('adminQuery').value.trim(), () => $('adminQuery').value='',
+      '/api/admin_add', () => ({position: $('adminPos').value}));
 
     document.querySelectorAll('[data-close]').forEach(button => {
       button.onclick = () => $(button.dataset.close).close();
@@ -1097,7 +1188,7 @@
         const choose = iconButton(item.links ? 'link' : 'folder', 'Открыть подборку', () => {
           document.querySelector(item.links ? '[data-panel="remote"]' : '[data-panel="local"]').click();
           if (item.links) {
-            $('remoteQuery').value = item.links.join('\n');
+            setLinks(item.links);
             $('remoteOrder').value = item.shuffle ? 'shuf' : 'seq';
             $('presetsDialog').close();
             return;
@@ -1122,9 +1213,9 @@
     }
     let presetLinks = null;
     function openLinks(create) {
-      presetLinks = $('remoteQuery').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      presetLinks = linkValues();
       if (create && !presetLinks.length) {
-        $('remoteQuery').focus();
+        fields.querySelector('input').focus();
         return toast('Сначала вставь ссылки на треки или плейлисты.', true);
       }
       $('presetForm').hidden = !create;

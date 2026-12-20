@@ -737,7 +737,7 @@ def start_local_mix(paths: List[str], tracks: List[Track], shuffle: bool):
 
 
 def switch_or_enqueue_remote(tracks: List[Track]):
-    """Веб-панель: ссылка (YouTube / ВК) становится основным эфиром; заказы из чата не трогаем."""
+    """Веб-панель: ссылка на музыку становится основным эфиром; заказы из чата не трогаем."""
     player.folder_revision += 1
     player.is_switching = True
     if player.active_source_type != "remote":
@@ -1330,7 +1330,7 @@ def build_help_embed() -> discord.Embed:
     embed = discord.Embed(
         title="🎧 Что я умею",
         description=(
-            "Играю музыку в голосовом канале: с YouTube, ВК (ссылка, плейлист или просто название) "
+            "Играю музыку по ссылкам с YouTube, ВК и SoundCloud, по названию "
             "или из папки на ПК хозяина через веб-панель."
         ),
         color=0x5865F2,
@@ -1443,7 +1443,7 @@ async def handle_status(request):
     if player.active_source_type == "local":
         src = f"С компьютера · {'вперемешку' if player.local_shuffle else 'по порядку'}"
     elif player.active_source_type == "remote":
-        src = "YouTube / ВК"
+        src = "Музыка по ссылке"
     else:
         src = "Ожидание"
     extra = [f"{cap.split(' ', 1)[1].lower()}: {len(layer_deque(l))}"
@@ -1599,7 +1599,7 @@ _WIN_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
 
 
 async def tracks_for_admin(query: str) -> List[Track]:
-    """Путь к файлу / папке на ПК или ссылка (YouTube, ВК, поиск по названию)."""
+    """Путь к файлу / папке на ПК или ссылка на музыку или поисковый запрос."""
     path = normalize_folder_path(query)
     if path and os.path.isfile(path):
         if not path.lower().endswith(AUDIO_EXTS):
@@ -1746,7 +1746,7 @@ def valid_links(links):
 
 async def play_links(links, shuffle, append):
     if not valid_links(links):
-        return action_error("Укажи от 1 до 100 ссылок HTTP или HTTPS, каждую на новой строке.")
+        return action_error("Укажи от 1 до 100 ссылок HTTP или HTTPS, по одной в каждом поле.")
     revision = player.folder_revision
     tracks = []
     for index, url in enumerate(links, 1):
@@ -1787,7 +1787,7 @@ async def handle_presets(request):
         paths = []
         if links is not None:
             if not valid_links(links):
-                return action_error("Укажи от 1 до 100 ссылок HTTP или HTTPS, каждую на новой строке.")
+                return action_error("Укажи от 1 до 100 ссылок HTTP или HTTPS, по одной в каждом поле.")
         else:
             paths = data.get("paths")
             if (not isinstance(paths, list) or not paths
