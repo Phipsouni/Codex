@@ -1,20 +1,50 @@
 @echo off
 setlocal
 title DSBot
-cd /d "%~dp0"
-py -3 -V >nul 2>&1
-if not errorlevel 1 (
-    py -3 start.py
-) else (
-    python -V >nul 2>&1
-    if errorlevel 1 (
-        echo Install Python 3.11-3.14 x64 from https://www.python.org/downloads/ and enable Add Python to PATH.
-        pause
-        exit /b 1
-    )
-    python start.py
+cd /d "%~dp0" || exit /b 1
+set "PYTHONUTF8=1"
+set "PYTHONHOME="
+set "PYTHONPATH="
+set "TESTPY=import sys,struct,tkinter,venv,ensurepip;assert (3,11) <= sys.version_info[:2] <= (3,14) and struct.calcsize('P')==8"
+set "DEFAULTPY=%LocalAppData%\Programs\Python\Python314\python.exe"
+if not exist "app\start.py" goto unpack
+if exist "app\.venv\Scripts\python.exe" (
+    "app\.venv\Scripts\python.exe" -I -c "%TESTPY%" >nul 2>&1
+    if not errorlevel 1 goto local
 )
-if errorlevel 1 (
-    pause
-    exit /b 1
+py -3 -I -c "%TESTPY%" >nul 2>&1
+if not errorlevel 1 goto launcher
+if exist "%DEFAULTPY%" (
+    "%DEFAULTPY%" -I -c "%TESTPY%" >nul 2>&1
+    if not errorlevel 1 goto installed
 )
+python -I -c "%TESTPY%" >nul 2>&1
+if not errorlevel 1 goto system
+echo DSBot - Downloading Python 3.14.4 x64 from python.org for this user...
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $file=Join-Path ([IO.Path]::GetTempPath()) ('dsbot-'+[guid]::NewGuid()+'.exe'); try { Invoke-WebRequest -UseBasicParsing 'https://www.python.org/ftp/python/3.14.4/python-3.14.4-amd64.exe' -OutFile $file; if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne 'B571567BD11EA98FD7A2CF85791D2C8557A63B1E04E9D1DAE665A275CAC87F1B') {throw 'Python download failed verification'}; $job=Start-Process -FilePath $file -ArgumentList '/quiet InstallAllUsers=0 PrependPath=0 Include_launcher=0 Include_test=0 Include_pip=1 Include_tcltk=1 AssociateFiles=0 Shortcuts=0' -WindowStyle Hidden -PassThru -Wait; if ($job.ExitCode -notin 0,3010) {throw 'Python setup failed'} } finally { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file} }"
+if errorlevel 1 goto missing
+"%DEFAULTPY%" -I -c "%TESTPY%" >nul 2>&1
+if errorlevel 1 goto missing
+:installed
+"%DEFAULTPY%" app\start.py
+goto done
+:local
+"app\.venv\Scripts\python.exe" app\start.py
+goto done
+:launcher
+py -3 app\start.py
+goto done
+:system
+python app\start.py
+goto done
+:unpack
+echo Extract the entire ZIP before starting DSBot.
+goto fail
+:missing
+echo Install Python 3.11-3.14 x64 with Tcl/Tk from https://www.python.org/downloads/windows/
+goto fail
+:done
+if not errorlevel 1 exit /b 0
+:fail
+pause
+exit /b 1

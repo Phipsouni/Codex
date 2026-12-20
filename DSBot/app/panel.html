@@ -350,6 +350,29 @@
     .obs-tools summary { cursor:pointer }
     .obs-tools details { flex:1; min-width:200px }
     .obs-tools p { padding-top:8px }
+    #shortcutRows { margin:16px 0;display:grid;gap:10px }
+    #shortcutRows .row { flex-wrap:wrap;gap:8px }
+    #shortcutRows strong { flex:1;min-width:130px }
+    #shortcutRows .bind { flex:1;min-width:145px;min-height:42px;padding:6px 10px;border:1px solid var(--line);background:var(--input);color:var(--warm) }
+    #shortcutRows .bind[aria-pressed=true] { border-color:var(--warm);outline:2px solid var(--warm);outline-offset:2px }
+    #shortcutRows .clear-key { color:var(--soft);width:34px;height:38px;font-size:20px }
+    #shortcutRows .clear-key:hover { color:var(--warm) }
+    #shortcutError { color:var(--warm);margin:10px 0 }
+    .player-actions { flex-wrap:wrap }
+    #connectBot { padding:8px 12px;border:1px solid var(--warm);color:var(--warm);white-space:nowrap }
+    #connectBot:hover { background:var(--input) }
+    #botDialog { max-width:490px }
+    #botForm { display:grid;gap:12px;margin-top:16px }
+    #botForm input { display:block;width:100%;margin-top:5px }
+    #botDialog a { color:var(--warm) }
+    #botDialog .primary { min-height:42px }
+    #botResult { color:var(--warm);overflow-wrap:anywhere }
+    .header-tools,.connection,header.row { flex-wrap:wrap }
+    #discordStatus { max-width:240px;font-size:14px }
+    .obs #discordStatus { font-size:13px;color:var(--soft) }
+    #channel { max-width:200px }
+    #channel[hidden]+.account { border:0;padding-left:0;max-width:100% }
+    @media(max-width:760px){ .header-tools {width:100%} .connection {gap:8px} }
   </style>
 </head>
 <body>
@@ -358,9 +381,11 @@
       <div class="brand"><span data-icon="wave"></span>DSBot</div>
       <div class="row header-tools">
         <div class="row connection">
-        <div class="row" id="channel"><span data-icon="speaker"></span><span class="ellipsize" id="voiceChannel"></span></div>
+        <div class="row" id="channel" hidden><span data-icon="speaker"></span><span class="ellipsize" id="voiceChannel"></span></div>
         <div class="row account" id="account"><span class="dot"></span><span class="ellipsize" id="botName">Подключение…</span></div>
         </div>
+        <span id="discordStatus" class="ellipsize" hidden></span>
+        <button id="connectBot" type="button" hidden>Подключить бота</button>
         <button id="themeSwitch" type="button" role="switch" aria-label="Светлая тема" aria-checked="false">
           <span data-icon="moon"></span><span data-icon="sun"></span>
         </button>
@@ -369,9 +394,9 @@
     <aside class="obs-tools">
       <strong>Перетащи в OBS</strong>
       <a href="/sources/Audio.html?layer-name=DSBot%20Music&amp;layer-width=16&amp;layer-height=16" draggable="true" onclick="return false">⠿　Звук</a>
-      <a href="/sources/Vinyl.html?layer-name=Vinyl&amp;layer-width=520&amp;layer-height=128" draggable="true" onclick="return false">⠿　Винил и трек</a>
+      <a href="/sources/Vinyl.html?layer-name=Vinyl&amp;layer-width=720&amp;layer-height=128" draggable="true" onclick="return false">⠿　Винил и трек · 720 × 128</a>
       <details><summary>Как добавить в микшер</summary>
-      <p>В свойствах «DSBot Music» включи «Управлять звуком через OBS». Можно также перетащить файлы из папки DSBot / OBS. Выбери один способ, чтобы звук не дублировался.</p></details>
+      <p>В свойствах «DSBot Music» включи «Управление аудио через OBS». Из папки DSBot / OBS перетащи «Аудио» для звука и «Винил» для виджета. Размер рамки задаётся автоматически. Выбери один способ, чтобы звук не дублировался.</p></details>
     </aside>
     <main>
       <div class="left">
@@ -393,6 +418,7 @@
             <div class="row player-actions">
               <button type="button" id="currentFavorite" class="favorite" aria-label="Добавить в избранное" hidden><span data-icon="heart"></span></button>
               <button type="button" id="openAudio"><span data-icon="sliders"></span>Звук</button>
+              <button type="button" id="openShortcuts">⌨ Горячие клавиши</button>
             </div>
           </div>
           <div class="row timeline">
@@ -492,6 +518,40 @@
     </form>
     <p id="presetHint" class="help"></p>
     <div class="preset-list" id="presetList"></div>
+  </dialog>
+
+  <dialog id="shortcutDialog" aria-labelledby="shortcutTitle">
+    <div class="row split">
+      <h2 id="shortcutTitle">Горячие клавиши</h2>
+      <button type="button" class="icon-btn" data-close="shortcutDialog" aria-label="Закрыть"><span data-icon="x"></span></button>
+    </div>
+    <p class="help" id="shortcutHint"></p>
+    <form id="shortcutForm">
+      <div id="shortcutRows"></div>
+      <p class="help">Нажми «Назначить» или текущее сочетание, затем нажми клавишу. Сохраняется сразу. Повторный клик отменяет запись. Одиночная клавиша будет занята плеером во всех программах, даже при закрытом браузере.</p>
+      <p id="shortcutError" role="status" aria-live="polite"></p>
+      <div class="row split dialog-foot">
+        <button type="button" id="resetShortcuts" class="pick">Сбросить все</button>
+        <button type="button" class="primary" data-close="shortcutDialog">Готово</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="botDialog" aria-labelledby="botTitle">
+    <div class="row split">
+      <h2 id="botTitle">Подключение к Discord</h2>
+      <button type="button" class="icon-btn" data-close="botDialog" aria-label="Закрыть"><span data-icon="x"></span></button>
+    </div>
+    <form id="botForm" autocomplete="off" method="dialog">
+      <p id="botInfo"></p>
+      <a id="inviteBot" target="_blank" rel="noopener noreferrer" hidden>Добавить бота на сервер ↗</a>
+      <p class="help">В <a href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Discord Developer Portal ↗</a> открой приложение. В разделе Bot включи Message Content Intent и скопируй Bot Token. Для установки нужен Guild Install.</p>
+      <label>Токен бота Discord<input id="botToken" required type="password" maxlength="256" autocomplete="new-password" placeholder="Вставь Bot Token" spellcheck="false"></label>
+      <label>Префикс команд<input id="botPrefix" required maxlength="5" value="!"></label>
+      <p class="help">Токен проверяется через API Discord и сохраняется на этом компьютере в data/.env. Не показывай его на стриме.</p>
+      <p id="botResult" role="status"></p>
+      <button class="primary" id="submitBot">Проверить и подключить</button>
+    </form>
   </dialog>
 
   <dialog id="audioDialog" aria-labelledby="audioTitle">
@@ -1137,6 +1197,115 @@
       const bands = eqPresets[$('eqPreset').value];
       if (bands) setBands(bands);
     };
+    document.querySelectorAll('.obs-tools a[draggable]').forEach(link => {
+      link.addEventListener('dragstart', event => {
+        event.dataTransfer.setData('text/uri-list', link.href);
+        event.dataTransfer.effectAllowed = 'copyLink';
+      });
+    });
+    const actions = {pause:'Пуск / пауза', stop:'Стоп', skip:'Следующий', back:'Предыдущий'};
+    const keyAliases = {
+      ArrowLeft:'Left',ArrowRight:'Right',ArrowUp:'Up',ArrowDown:'Down',
+      MediaTrackNext:'MediaNext',MediaTrackPrevious:'MediaPrev',MediaPlayPause:'MediaPlay',
+      NumpadEnter:'Enter',NumpadComma:'NumDecimal'
+    };
+    const keyLabels = {
+      Left:'←',Right:'→',Up:'↑',Down:'↓',Space:'Пробел',MediaPlay:'Play / Pause',
+      MediaNext:'Next',MediaPrev:'Prev',NumAdd:'Num +',NumSubtract:'Num −',
+      NumMultiply:'Num ×',NumDivide:'Num /',NumDecimal:'Num .',Minus:'−',Equal:'=',
+      Comma:',',Period:'.',Semicolon:';',Slash:'/',BracketLeft:'[',BracketRight:']',
+      Backslash:String.fromCharCode(92),Quote:"'",Backquote:String.fromCharCode(96)
+    };
+    const prettyKey = value => value.split('+').map(k=>keyLabels[k]||k).join(' + ');
+    let assigned={}, allowedKeys=new Set(), recording=null, writing=false;
+    function showKeys(){
+      for(const row of $('shortcutRows').children){
+        const action=row.dataset.action, value=assigned[action], active=recording===action;
+        const btn=row.querySelector('.bind');
+        btn.textContent=active?'Нажми клавишу…':value?prettyKey(value):'Назначить';
+        btn.setAttribute('aria-pressed',String(active));
+        btn.disabled=writing;
+        row.querySelector('.clear-key').disabled=writing||!value;
+      }
+      $('resetShortcuts').disabled=writing||!Object.keys(assigned).length;
+    }
+    function cancelKey(){
+      if(!recording) return;
+      recording=null;
+      showKeys();
+    }
+    async function saveKeys(next,message){
+      if(writing) return;
+      recording=null;
+      writing=true;
+      showKeys();
+      $('shortcutError').textContent='Сохраняю…';
+      try{
+        await post('/api/hotkeys',next);
+        assigned=next;
+        $('shortcutError').textContent=message;
+      }catch(error){$('shortcutError').textContent=error.message}
+      finally{writing=false;showKeys()}
+    }
+    $('shortcutDialog').addEventListener('close',cancelKey);
+    window.addEventListener('blur',cancelKey);
+    $('shortcutDialog').addEventListener('keydown',event=>{
+      if(!recording) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if(event.repeat || /^(Control|Shift|Alt|Meta)(Left|Right)$/.test(event.code)) return;
+      const key=keyAliases[event.code] || event.code.replace(/^Key|^Digit/,'').replace(/^Numpad/,'Num');
+      const note=$('shortcutError');
+      if(event.metaKey || !allowedKeys.has(key)){
+        note.textContent=key==='F12'?'F12 зарезервирована Windows.':'Клавиша недоступна. Попробуй другую.';
+        return;
+      }
+      const combo=[event.ctrlKey&&'Ctrl',event.altKey&&'Alt',event.shiftKey&&'Shift',key].filter(Boolean).join('+');
+      const other=Object.keys(assigned).find(a=>assigned[a]===combo && a!==recording);
+      if(other){
+        note.textContent='Уже назначено действию «'+actions[other]+'». Выбери другую клавишу.';
+        return;
+      }
+      saveKeys({...assigned,[recording]:combo},actions[recording]+' · '+prettyKey(combo)+' — сохранено');
+    },true);
+    $('openShortcuts').onclick = async () => {
+      if(writing) return;
+      try {
+        const {keys,bindings,error,mode} = await (await fetch('/api/hotkeys')).json();
+        assigned=bindings;
+        allowedKeys=new Set(keys);
+        recording=null;
+        const scope = {discord:'Discord',obs:'OBS',shared:'Discord + OBS'}[mode];
+        $('shortcutHint').textContent = scope + ' · ' + (mode==='shared' ? 'Общее управление обеими панелями.' : 'Назначай разные сочетания для независимых плееров.');
+        $('shortcutError').textContent = error;
+        $('shortcutRows').replaceChildren();
+        for(const [action,label] of Object.entries(actions)){
+          const row = element('div','row');
+          row.dataset.action = action;
+          const bind=element('button','bind'), clear=element('button','clear-key','×');
+          bind.type=clear.type='button';
+          bind.setAttribute('aria-label','Назначить · '+label);
+          clear.title='Убрать · '+label;
+          clear.setAttribute('aria-label',clear.title);
+          bind.onclick=()=>{
+            recording=recording===action?null:action;
+            $('shortcutError').textContent='';
+            showKeys();
+          };
+          clear.onclick=()=>{
+            const next={...assigned};
+            delete next[action];
+            saveKeys(next,'Назначение снято');
+          };
+          row.append(element('strong','',label),bind,clear);
+          $('shortcutRows').append(row);
+        }
+        showKeys();
+        $('shortcutDialog').showModal();
+      }catch{toast('Не удалось получить настройки. Обнови панель.',true)}
+    };
+    $('resetShortcuts').onclick = () => saveKeys({},'Все назначения сняты');
+    $('shortcutForm').onsubmit = event => event.preventDefault();
     $('openAudio').onclick = () => {
       setBands(latest?.audio?.bands || eqPresets.flat);
       $('normalize').checked = Boolean(latest?.audio?.normalize);
@@ -1149,6 +1318,42 @@
       }
     };
 
+    function showInvite(url){
+      $('inviteBot').hidden=!url;
+      if(url) $('inviteBot').href=url;
+      else $('inviteBot').removeAttribute('href');
+    }
+    $('connectBot').onclick=()=>{
+      const auth=latest?.discord_auth;
+      if(!auth) return;
+      $('botInfo').textContent=auth.name;
+      $('botPrefix').value=auth.prefix;
+      $('botToken').value='';
+      $('botResult').textContent='';
+      $('submitBot').textContent=auth.online?'Проверить и заменить токен':'Проверить и подключить';
+      showInvite(auth.invite);
+      $('botDialog').showModal();
+    };
+    $('botDialog').onclose=()=>{ $('botToken').value=''; };
+    $('botForm').onsubmit=async event=>{
+      event.preventDefault();
+      const button=$('submitBot');
+      if(button.disabled) return;
+      button.disabled=true;
+      $('botResult').textContent='Проверяю токен…';
+      try{
+        const res=await fetch('/api/authorize',{method:'POST',headers:{
+          'Content-Type':'application/json','X-DSBot':'__AUTH_NONCE__'
+        },body:JSON.stringify({token:$('botToken').value.trim(),prefix:$('botPrefix').value})});
+        if(res.status===403) throw new Error('Обнови страницу и повтори вход.');
+        const data=await res.json();
+        if(!data.ok) throw new Error(data.error);
+        showInvite(data.invite);
+        $('botResult').textContent='Токен принят. Если бота ещё нет на сервере, добавь его по ссылке выше.';
+        await fetchStatus();
+      }catch(error){ $('botResult').textContent=error.message; }
+      finally{ $('botToken').value='';button.disabled=false; }
+    };
     async function fetchStatus() {
       const number = ++requestNumber;
       try {
@@ -1160,6 +1365,15 @@
         $('account').classList.toggle('connected', d.online);
         $('account').title = document.documentElement.classList.contains('obs') ? d.bot_name : d.online ? 'Подключён к Discord' : 'Подключение к Discord';
         $('botName').textContent = d.bot_name;
+        const auth=d.discord_auth;
+        $('connectBot').hidden=!auth;
+        $('channel').hidden=!auth?.online;
+        $('discordStatus').hidden=!auth||!document.documentElement.classList.contains('obs');
+        if(auth){
+          $('discordStatus').textContent=$('discordStatus').title=auth.name;
+          $('connectBot').textContent=auth.online?'Настройки бота':'Подключить бота';
+          $('botInfo').textContent=auth.name;
+        }
         $('voiceChannel').textContent = $('voiceChannel').title = d.voice_channel;
         $('currentTrack').textContent = $('currentTrack').title = d.current_track;
         $('currentFavorite').hidden = !d.current_uid;

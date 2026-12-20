@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 from collections import deque
-from start import AUDIO, ENV, main as launch
+from start import AUDIO, DATA, ENV, main as launch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if __name__ == "__main__":
@@ -32,6 +32,9 @@ import yt_dlp
 from aiohttp import ClientConnectionError, ClientError, ClientResponseError, web
 from yt_dlp.networking.exceptions import HTTPError as StreamHTTPError, TransportError
 import vk_music
+import hotkeys
+import setup_bot
+import secrets
 
 from broadcast import Broadcast, STREAM_FILTER
 MODE = sys.argv[sys.argv.index("--worker") + 1] if "--worker" in sys.argv else "discord"
@@ -39,17 +42,17 @@ OBS_ONLY = MODE == "obs"
 broadcast = Broadcast() if MODE in ("obs", "shared") else None
 OBS_PORT = 18765
 
-_config = dotenv_values(os.path.join(_HERE, ".env"), interpolate=False)
+_config = {} if OBS_ONLY else dotenv_values(DATA / ".env", interpolate=False)
 DISCORD_TOKEN = (os.environ.pop("DISCORD_TOKEN", "") or _config.get("DISCORD_TOKEN") or "").strip()
 PREFIX = (os.getenv("COMMAND_PREFIX") or _config.get("COMMAND_PREFIX") or "!").strip() or "!"
-first_setup = __name__ == "__main__" and not OBS_ONLY and (not DISCORD_TOKEN or "--setup" in sys.argv)
-if first_setup:
-    from setup_bot import configure
-    DISCORD_TOKEN, PREFIX = asyncio.run(configure(PREFIX))
+auth_note = "Подключение…" if DISCORD_TOKEN else "Бот не авторизован"
+auth_change = asyncio.Event()
+auth_lock = asyncio.Lock()
+auth_nonce = secrets.token_urlsafe(32)
 WEB_HOST = "127.0.0.1"
 WEB_PORT = OBS_PORT if OBS_ONLY else 8765
-QUEUE_STATE_PATH = os.path.join(_HERE, "obs_queue_state.json" if OBS_ONLY else "queue_state.json")
-LIBRARY_STATE_PATH = os.path.join(_HERE, "obs_library_state.json" if OBS_ONLY else "library_state.json")
+QUEUE_STATE_PATH = str(DATA / ("obs_queue_state.json" if OBS_ONLY else "queue_state.json"))
+LIBRARY_STATE_PATH = str(DATA / ("obs_library_state.json" if OBS_ONLY else "library_state.json"))
 log = logging.getLogger("dsbot")
 
 EQ_FREQUENCIES = (60, 250, 1000, 4000, 12000)
@@ -90,9 +93,9 @@ def media_duration(info: dict, fallback: Optional[float] = None) -> Optional[flo
 
 
 def get_cookie_file() -> Optional[str]:
-    if not os.path.isdir("cookies"):
+    if not os.path.isdir(DATA / "cookies"):
         return None
-    txt_files = glob.glob(os.path.join("cookies", "*.txt"))
+    txt_files = glob.glob(os.path.join(DATA, "cookies", "*.txt"))
     return txt_files[0] if txt_files else None
 
 
@@ -376,6 +379,19 @@ def prepare_folders(raw_paths, shuffle: bool) -> Tuple[List[str], List[Track]]:
     return paths, tracks
 
 
+def music_title(info, fallback):
+    def clean(key):
+        value = info.get(key)
+        if isinstance(value, (tuple, list)):
+            return ", ".join(v.strip() for v in value if isinstance(v, str) and v.strip())
+        return value.strip() if isinstance(value, str) else ""
+    artist = clean("artist") or clean("artists") or clean("album_artist")
+    name = clean("track") or clean("title") or fallback
+    if artist and not name.casefold().startswith(artist.casefold() + " "):
+        return f"{artist} — {name}"
+    return name
+
+
 async def extract_tracks_from_url(query: str, requester: str, shuffle: bool = False) -> List[Track]:
     # Аудио ВК идёт через VK API (видео ВК — vk.com/video..., vkvideo.ru — по-прежнему через yt-dlp)
     if vk_music.is_vk_url(query) and "/video" not in query and "video-" not in query:
@@ -401,13 +417,13 @@ async def extract_tracks_from_url(query: str, requester: str, shuffle: bool = Fa
                 url = entry.get("url") or entry.get("webpage_url")
                 if url and not url.startswith("http") and info.get("extractor_key") == "YoutubeTab":
                     url = f"https://www.youtube.com/watch?v={url}"
-                title = entry.get("title") or "Без названия"
+                title = music_title(entry, "Без названия")
                 if url:
                     tracks.append(Track(title=title, source=url, is_local=False, requester=requester,
                                         duration=media_duration(entry)))
         else:
             url = info.get("webpage_url") or query
-            title = info.get("title") or "Трек"
+            title = music_title(info, "Трек")
             tracks.append(Track(title=title, source=url, is_local=False, requester=requester,
                                 duration=media_duration(info)))
 
@@ -429,23 +445,31 @@ async def resolve_track_stream(track: Track) -> str:
         info = ytdl.extract_info(track.source, download=False)
         if "entries" in info:
             info = info["entries"][0]
-        return info["url"], media_duration(info, track.duration)
+        name = track.title
+        if any(info.get(key) for key in ("artist", "artists", "album_artist")) or name in ("Без названия", "Трек"):
+            name = music_title(info, name)
+        return info["url"], media_duration(info, track.duration), name
 
-    url, track.duration = await loop.run_in_executor(None, _resolve)
+    url, track.duration, track.title = await loop.run_in_executor(None, _resolve)
     return url
 
 
-def probe_local_duration(path: str) -> Optional[float]:
+def probe_local(path, fallback):
     try:
         result = subprocess.run(
-            [FFPROBE_BIN, "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", "-i", path],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=True,
+            [FFPROBE_BIN, "-v", "error", "-show_entries",
+             "format=duration:format_tags=artist,title,album_artist:stream_tags=artist,title,album_artist",
+             "-of", "json", "-i", path],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf8", check=True,
             timeout=4, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return parse_duration(result.stdout)
+        data = json.loads(result.stdout)
+        fmt = data.get("format", {})
+        tags = {k.lower(): v for group in [*data.get("streams", []), fmt]
+                for k, v in group.get("tags", {}).items()}
+        return parse_duration(fmt.get("duration")), music_title(tags, fallback)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, fallback
 
 
 async def update_bot_presence(track_title: Optional[str]):
@@ -555,7 +579,7 @@ def favorite_id(track: Track) -> str:
     return hashlib.sha256(f"{track.is_local}:{source}".encode("utf-8")).hexdigest()
 
 
-SHARED_PRESETS = os.path.join(_HERE, "presets.json")
+SHARED_PRESETS = str(DATA / "presets.json")
 
 
 def refresh_presets():
@@ -565,7 +589,7 @@ def refresh_presets():
             with open(SHARED_PRESETS, encoding="utf8") as stream:
                 items = json.load(stream)
         else:
-            with open(os.path.join(_HERE, "library_state.json"), encoding="utf8") as stream:
+            with open(DATA / "library_state.json", encoding="utf8") as stream:
                 items = json.load(stream)["presets"]
         if not isinstance(items, dict):
             raise ValueError("Неверный формат подборок")
@@ -1032,8 +1056,9 @@ async def player_step():
     try:
         if next_track.is_local:
             stream_url, opts = next_track.source, FFMPEG_LOCAL_OPTS
-            if next_track.duration is None:
-                next_track.duration = await asyncio.to_thread(probe_local_duration, stream_url)
+            if not resuming:
+                duration, next_track.title = await asyncio.to_thread(probe_local, stream_url, next_track.title)
+                next_track.duration = duration or next_track.duration
         else:
             stream_url, opts = await resolve_track_stream(next_track), FFMPEG_STREAM_OPTS
         if player.loading_track is not next_track:
@@ -1102,9 +1127,7 @@ async def player_step():
 
 
 async def player_loop():
-    if not broadcast:
-        await bot.wait_until_ready()
-    while broadcast or not bot.is_closed():
+    while True:
         try:
             await player_step()
         except Exception:
@@ -1364,10 +1387,6 @@ async def sync_slash_commands(guild: discord.Guild):
 
 @bot.event
 async def on_guild_join(guild: discord.Guild):
-    global pending_panel
-    if pending_panel:
-        webbrowser.open(pending_panel)
-        pending_panel = None
     await sync_slash_commands(guild)
 
 
@@ -1390,13 +1409,14 @@ async def now_playing(request):
 
 
 async def handle_index(request):
-    page = HTML_PAGE
+    page = HTML_PAGE.replace("__AUTH_NONCE__", "" if OBS_ONLY else auth_nonce)
     if broadcast:
         page = page.replace('id="normalize"', 'id="normalize" checked disabled')
         page = page.replace("Нормализация громкости", "RADIO · автоуровень −15 LUFS")
     if is_obs_panel(request):
         page = page.replace('<html lang="ru"', '<html lang="ru" class="obs"')
-        page = page.replace("DSBot", "Плеер OBS").replace("с ботом", "с плеером")
+        page = page.replace("DSBot · Плеер", "Плеер OBS").replace(">DSBot</div>", ">Плеер OBS</div>")
+        page = page.replace("с ботом", "с плеером")
     if MODE == "shared":
         page = page.replace("</header>", "</header><p class='shared'>Discord + OBS · общая очередь и звук</p>")
     return web.Response(text=page, content_type="text/html")
@@ -1413,16 +1433,13 @@ def describe_track(track: Track, *, saved=False):
 
 
 async def handle_status(request):
-    bot_name = str(bot.user) if bot.user else "Подключение..."
-    vc_name = (
-        player.voice_client.channel.name
-        if (player.voice_client and player.voice_client.is_connected())
-        else f"Не в канале (напиши {PREFIX}j в Discord)"
-    )
+    bot_name = str(bot.user) if gateway_available and bot.user else auth_note
+    vc_name = ""
+    if gateway_available:
+        vc_name = (player.voice_client.channel.name if player.voice_client and player.voice_client.is_connected()
+                   else f"Не в канале (напиши {PREFIX}j в Discord)")
     if is_obs_panel(request):
         bot_name = "OBS · источник подключён" if broadcast.clients else "OBS · нет источника"
-        if OBS_ONLY:
-            vc_name = "Локальный эфир"
     if player.active_source_type == "local":
         src = f"С компьютера · {'вперемешку' if player.local_shuffle else 'по порядку'}"
     elif player.active_source_type == "remote":
@@ -1446,6 +1463,11 @@ async def handle_status(request):
 
     return web.json_response({
         "bot_name": bot_name,
+        "discord_auth": None if OBS_ONLY else {
+            "name": str(bot.user) if gateway_available and bot.user else auth_note,
+            "prefix": PREFIX, "online": gateway_available,
+            "invite": setup_bot.invitation(bot.user.id) if gateway_available and bot.user else None,
+        },
         "current_track": player.current_track.title if player.current_track else "—",
         "current_duration": player.current_track.duration if player.current_track else None,
         "current_position": round(position, 2),
@@ -1870,16 +1892,104 @@ async def same_origin_only(request, handler):
     return response
 
 
-pending_panel = None
+async def authorize(request):
+    global DISCORD_TOKEN, PREFIX, auth_note
+    if (OBS_ONLY or request.headers.get("Origin") != f"http://{request.host}"
+            or request.headers.get("X-DSBot") != auth_nonce):
+        raise web.HTTPForbidden()
+    if auth_lock.locked():
+        return action_error("Проверка уже выполняется.")
+    async with auth_lock:
+        try:
+            token, prefix = setup_bot.credentials(await request.json())
+            invite = await setup_bot.check_token(token)
+            setup_bot.save_settings(DATA / ".env", token, prefix)
+        except ValueError as exc:
+            return action_error(str(exc))
+        except OSError:
+            return action_error("Не удалось сохранить настройки в папке data.")
+        changed = token != DISCORD_TOKEN or not gateway_available
+        DISCORD_TOKEN, PREFIX = token, prefix
+        bot.command_prefix = prefix
+        if changed:
+            auth_note = "Подключение…"
+            auth_change.set()
+        return web.json_response({"ok": True, "invite": invite})
+
+
+class Shortcuts:
+    def __init__(self):
+        self.path = os.path.join(DATA, f"hotkeys_{MODE}.json")
+        self.bindings = {}
+        self.error = ""
+        self.lock = asyncio.Lock()
+        self.worker = None
+
+    def dispatch(self, action):
+        handler = {"pause": handle_pause, "stop": handle_stop, "skip": handle_skip, "back": handle_back}
+        asyncio.create_task(handler[action](None))
+
+    async def apply(self, bindings):
+        if not self.worker and bindings:
+            self.worker = hotkeys.Hotkeys(self.dispatch)
+        if self.worker:
+            await self.worker.apply(bindings)
+        elif not isinstance(bindings, dict):
+            raise ValueError("Неверный формат.")
+
+    async def startup(self, app):
+        if os.name != "nt":
+            self.error = "Глобальные сочетания доступны только в Windows."
+            return
+        try:
+            with open(self.path, encoding="utf8") as stream:
+                data = json.load(stream)
+            if not isinstance(data, dict):
+                raise ValueError("Неверный формат.")
+            self.bindings = data
+            await self.apply(data)
+        except FileNotFoundError:
+            pass
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.error = f"Сочетания не активированы. {exc}"
+            log.warning(self.error)
+
+    async def cleanup(self, app):
+        if self.worker:
+            self.worker.close()
+
+    async def settings(self, request):
+        if request.method == "GET":
+            return web.json_response({"bindings": self.bindings, "error": self.error,
+                                      "mode": MODE, "keys": list(hotkeys.KEYS)})
+        if os.name != "nt":
+            return action_error(self.error)
+        async with self.lock:
+            try:
+                data = await request.json()
+                await self.apply(data)
+                if not save_json(self.path, data):
+                    await self.apply(self.bindings if not self.error else {})
+                    return action_error("Не удалось сохранить сочетания.")
+                self.bindings, self.error = data, ""
+                return action_result("Горячие клавиши сохранены.")
+            except (ValueError, RuntimeError, OSError) as exc:
+                return action_error(str(exc))
 
 
 async def start_web_server():
-    global pending_panel
     app = web.Application(middlewares=[same_origin_only])
+    shortcuts = Shortcuts()
+    app.on_startup.append(shortcuts.startup)
+    app.on_cleanup.append(shortcuts.cleanup)
+    app.router.add_get("/api/hotkeys", shortcuts.settings)
+    app.router.add_post("/api/hotkeys", shortcuts.settings)
     if broadcast:
         app.router.add_get("/pcm", broadcast.stream)
         app.router.add_get("/now", now_playing)
-        app.router.add_static("/sources/", os.path.join(_HERE, "OBS"), show_index=False)
+        app.router.add_static("/sources/", os.path.join(_HERE, "assets", "obs"), show_index=False)
+    if not OBS_ONLY:
+        app.router.add_post("/api/authorize", authorize)
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/status", handle_status)
     app.router.add_get("/api/library", handle_library)
@@ -1907,45 +2017,28 @@ async def start_web_server():
 
     if MODE == "shared":
         await web.TCPSite(runner, WEB_HOST, OBS_PORT).start()
-        webbrowser.open(f"http://{WEB_HOST}:{OBS_PORT}")
     url = f"http://{WEB_HOST}:{WEB_PORT}"
     print(f"[OK] Web Admin Panel: {url}")
-    if not broadcast and not bot.guilds and bot.application_id:
-        from setup_bot import invitation
-        print(f"Добавить бота на сервер — {invitation(bot.application_id)}")
-        if first_setup:
-            # Не перекрываем вкладку с приглашением, пока бот не добавлен на сервер.
-            pending_panel = url
-            return
     webbrowser.open(url)
-
-
-_started = False
+    if MODE == "shared":
+        webbrowser.open(f"http://{WEB_HOST}:{OBS_PORT}")
+    return runner
 
 
 @bot.event
 async def on_ready():
-    global _started, gateway_available
+    global gateway_available
     gateway_available = True
-    print(f"[OK] Discord Bot connected as {bot.user}")
-    # on_ready может прилететь повторно после переподключения — не запускаем всё второй раз
-    if _started:
-        return
-    _started = True
-    if broadcast and not bot.guilds and bot.application_id:
-        from setup_bot import invitation
-        print(f"Добавить бота на сервер — {invitation(bot.application_id)}")
-    if not broadcast:
-        bot.loop.create_task(player_loop())
-        bot.loop.create_task(start_web_server())
+    print("[OK] Бот подключён к Discord", flush=True)
     for guild in bot.guilds:
         await sync_slash_commands(guild)
 
 
 @bot.event
 async def on_disconnect():
-    global gateway_available
+    global gateway_available, auth_note
     gateway_available = False
+    auth_note = "Восстанавливаю связь…"
     log.warning("Discord connection lost; waiting for the gateway")
 
 
@@ -1964,25 +2057,74 @@ async def recover_mirror():
         await asyncio.sleep(1)
 
 
+def fresh_bot():
+    # Do not carry the previous account's guilds and application ID into a new session.
+    client = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None)
+    for command in bot.commands:
+        client.add_command(command)
+    for handler in (on_ready, on_disconnect, on_resumed, on_guild_join):
+        client.event(handler)
+    return client
+
+
 async def discord_session():
+    global bot, auth_note, gateway_available
     while True:
-        try:
-            await bot.start(DISCORD_TOKEN, reconnect=True)
-            return
-        except (OSError, ClientError, discord.GatewayNotFound, discord.DiscordServerError):
-            log.warning("Discord временно недоступен. Эфир OBS продолжается.")
-            await asyncio.sleep(10)
-            if bot.is_closed():
-                bot.clear()
-
-
-async def run_broadcast():
-    await start_web_server()
-    if OBS_ONLY:
-        await player_loop()
-    else:
+        if not DISCORD_TOKEN:
+            await auth_change.wait()
+        auth_change.clear()
+        retry = True
+        note = "Нет связи с Discord"
+        bot = fresh_bot()
         async with bot:
-            await asyncio.gather(player_loop(), recover_mirror(), discord_session())
+            connect = asyncio.create_task(bot.start(DISCORD_TOKEN, reconnect=True))
+            change = asyncio.create_task(auth_change.wait())
+            try:
+                await asyncio.wait((connect, change), return_when=asyncio.FIRST_COMPLETED)
+                if connect.done():
+                    await connect
+            except discord.LoginFailure:
+                retry, note = False, "Бот не авторизован · токен отклонён"
+            except discord.PrivilegedIntentsRequired:
+                retry, note = False, "Включите Message Content Intent"
+            except (OSError, ClientError, discord.DiscordException, TimeoutError):
+                log.warning("Нет связи с Discord. Повтор через 10 секунд.")
+            finally:
+                for task in (connect, change):
+                    task.cancel()
+                await asyncio.gather(connect, change, return_exceptions=True)
+                gateway_available = False
+                if broadcast:
+                    broadcast.attach(None)
+                elif player.current_source or player.loading_track:
+                    stop_and_keep_queue()
+                    save_queue()
+                player.voice_client = None
+                player.last_text_channel = None
+        if auth_change.is_set():
+            player.voice_channel = None
+            auth_note = "Подключение…"
+            continue
+        auth_note = note
+        try:
+            await asyncio.wait_for(auth_change.wait(), timeout=10 if retry else None)
+            player.voice_channel = None
+        except TimeoutError:
+            pass
+        auth_note = "Подключение…"
+
+
+async def run_player():
+    runner = await start_web_server()
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(player_loop())
+            if not OBS_ONLY:
+                tasks.create_task(discord_session())
+            if MODE == "shared":
+                tasks.create_task(recover_mirror())
+    finally:
+        await runner.cleanup()
 
 
 if __name__ == "__main__":
@@ -1990,17 +2132,6 @@ if __name__ == "__main__":
     load_library()
     raise_priority()
     try:
-        if broadcast:
-            asyncio.run(run_broadcast())
-        else:
-            bot.run(DISCORD_TOKEN, reconnect=True)
+        asyncio.run(run_player())
     except KeyboardInterrupt:
         pass
-    except discord.LoginFailure:
-        print("Discord отклонил токен. Для замены выполните py -3 start.py --setup.")
-        sys.exit(1)
-    except discord.PrivilegedIntentsRequired:
-        print("Включите Message Content Intent в разделе Bot на портале Discord и перезапустите DSBot.")
-        sys.exit(1)
-    except (OSError, ClientError, discord.GatewayNotFound, discord.DiscordServerError):
-        sys.exit(75)
