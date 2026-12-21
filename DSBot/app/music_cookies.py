@@ -35,7 +35,7 @@ def service_for(query):
 
 def normalize(service, text):
     if service not in SERVICES or not isinstance(text, str) or len(text.encode("utf8")) > LIMIT:
-        raise ValueError("Выберите файл cookies до 128 КиБ.")
+        raise ValueError("Выберите файл cookies до 0,13 МБ.")
     lines = text.lstrip("\ufeff").splitlines()
     if not lines or lines[0].strip() not in ("# Netscape HTTP Cookie File", "# HTTP Cookie File"):
         raise ValueError("Нужен текстовый файл cookies формата Netscape.")
@@ -64,7 +64,7 @@ def normalize(service, text):
         raise ValueError("Нет действующих записей. Обновите cookies или используйте гостевой режим.")
     result = "# Netscape HTTP Cookie File\n" + "\n".join(rows) + "\n"
     if len(result.encode("utf8")) > LIMIT:
-        raise ValueError("Размер записей превышает 128 КиБ.")
+        raise ValueError("Размер записей превышает 0,13 МБ.")
     return result
 
 

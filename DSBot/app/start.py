@@ -54,7 +54,7 @@ def prepare_audio(report=console_status):
                             size += len(chunk)
                             percent = min(100, size * 100 // total) if total else None
                             if percent != last or not total:
-                                report(4, f"FFmpeg и FFprobe · скачано {size / 1048576:.1f} МиБ", percent)
+                                report(4, f"FFmpeg и FFprobe · скачано {size / 1_000_000:.1f} МБ", percent)
                                 last = percent
                     report(4, "Проверка контрольной суммы FFmpeg")
                     with archive.open("rb") as stream:

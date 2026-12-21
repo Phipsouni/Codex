@@ -551,7 +551,7 @@
       <h2 id="cookiesTitle">Cookies площадок</h2>
       <button type="button" class="icon-btn" data-close="cookiesDialog" aria-label="Закрыть"><span data-icon="x"></span></button>
     </div>
-    <p class="help">Для открытой музыки попробуй гостевой режим. Если сайт требует вход, добавь свой файл .txt в формате Netscape только для этого сайта, до 128 КиБ.</p>
+    <p class="help">Для открытой музыки попробуй гостевой режим. Если сайт требует вход, добавь свой файл .txt в формате Netscape только для этого сайта, до 0,13 МБ.</p>
     <div id="cookieRows"></div>
     <input type="file" id="cookieFile" accept=".txt,text/plain" hidden>
     <p class="help">Файлы хранятся на этом ПК без шифрования. Не передавай их другим. Изменения действуют в обеих панелях со следующего запроса. Заказы из чата всегда идут без твоих cookies.</p>
@@ -1491,7 +1491,7 @@
       event.target.value='';
       if(!file) return;
       if(file.size>131072 || !file.name.toLowerCase().endsWith('.txt')){
-        $('cookieNotice').textContent='Выбери файл .txt размером до 128 КиБ.';
+        $('cookieNotice').textContent='Выбери файл .txt размером до 0,13 МБ.';
         return;
       }
       try{
