@@ -62,6 +62,11 @@
     header { min-height: 98px; gap: 20px; }
     .brand { display: flex; align-items: center; gap: 11px; font-size: 25px; font-weight: 750; letter-spacing: -.9px; }
     .brand svg { color: var(--accent); width: 36px; height: 36px; stroke-width: 3; }
+    .panel-nav { flex-wrap: wrap; gap: 8px 16px; }
+    .panel-switch { gap: 7px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line);
+      background: var(--panel); color: var(--warm); font-size: 14px; font-weight: 600; text-decoration: none; }
+    .panel-switch svg { width: 17px; height: 17px; }
+    .panel-switch:hover, .panel-switch:focus-visible { border-color: currentColor; }
     .connection { gap: 18px; font-size: 14px; }
     #channel { color: #c2c3cc; gap: 8px; max-width: 28vw; }
     #channel svg { width: 18px; height: 18px; }
@@ -399,7 +404,10 @@
 <body>
   <div class="wrap">
     <header class="row split">
-      <div class="brand"><span data-icon="wave"></span>DSBot</div>
+      <div class="row panel-nav">
+        <div class="brand"><span data-icon="wave"></span>DSBot</div>
+        <!--panel-switch-->
+      </div>
       <div class="row header-tools">
         <div class="row connection">
         <div class="row" id="channel" hidden><span data-icon="speaker"></span><span class="ellipsize" id="voiceChannel"></span></div>
@@ -685,6 +693,7 @@
       up: 'M12 20V4m-7 7 7-7 7 7',
       down: 'M12 4v16m-7-7 7 7 7-7',
       arrow: 'M4 12h16m-7-7 7 7-7 7',
+      swap: 'M3 7h18l-4-4M21 17H3l4 4',
       chevron: 'm9 6 6 6-6 6',
       x: 'M6 6l12 12M6 18 18 6',
       check: 'm4 13 5 5L20 6',

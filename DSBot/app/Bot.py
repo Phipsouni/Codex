@@ -39,7 +39,9 @@ import secrets
 from broadcast import Broadcast, STREAM_FILTER
 MODE = sys.argv[sys.argv.index("--worker") + 1] if "--worker" in sys.argv else "discord"
 OBS_ONLY = MODE == "obs"
+DUAL_PANELS = MODE == "shared" or "--paired" in sys.argv
 broadcast = Broadcast() if MODE in ("obs", "shared") else None
+DISCORD_PORT = 8765
 OBS_PORT = 18765
 
 _config = {} if OBS_ONLY else dotenv_values(DATA / ".env", interpolate=False)
@@ -51,7 +53,7 @@ auth_lock = asyncio.Lock()
 auth_nonce = secrets.token_urlsafe(32)
 music_sessions = MusicCookies(DATA, secrets.token_urlsafe(32))
 WEB_HOST = "127.0.0.1"
-WEB_PORT = OBS_PORT if OBS_ONLY else 8765
+WEB_PORT = OBS_PORT if OBS_ONLY else DISCORD_PORT
 QUEUE_STATE_PATH = str(DATA / ("obs_queue_state.json" if OBS_ONLY else "queue_state.json"))
 LIBRARY_STATE_PATH = str(DATA / ("obs_library_state.json" if OBS_ONLY else "library_state.json"))
 log = logging.getLogger("dsbot")
@@ -1446,10 +1448,17 @@ async def handle_index(request):
     if broadcast:
         page = page.replace('id="normalize"', 'id="normalize" checked disabled')
         page = page.replace("Нормализация громкости", "RADIO · автоуровень −15 LUFS")
-    if is_obs_panel(request):
+    obs_panel = is_obs_panel(request)
+    if obs_panel:
         page = page.replace('<html lang="ru"', '<html lang="ru" class="obs"')
         page = page.replace("DSBot · Плеер", "Плеер OBS").replace(">DSBot</div>", ">Плеер OBS</div>")
         page = page.replace("с ботом", "с плеером")
+    if DUAL_PANELS:
+        port, label = (DISCORD_PORT, "Discord-бот") if obs_panel else (OBS_PORT, "Плеер OBS")
+        page = page.replace("<!--panel-switch-->", (
+            f'<a class="row panel-switch" href="http://{WEB_HOST}:{port}/">'
+            f'<span data-icon="swap"></span>{label}</a>'
+        ))
     if MODE == "shared":
         page = page.replace("</header>", "</header><p class='shared'>Discord + OBS · общая очередь и звук</p>")
     return web.Response(text=page, content_type="text/html")

@@ -229,6 +229,7 @@ def migrate_data():
 def run_modes(mode, args):
     import socket
     modes = ["obs", "discord"] if mode == "separate" else [mode]
+    panel_args = ["--paired"] if mode == "separate" else []
     for port in ([8765] if mode == "discord" else [18765] if mode == "obs" else [8765, 18765]):
         with socket.socket() as check:
             try:
@@ -248,7 +249,8 @@ def run_modes(mode, args):
             for key in modes:
                 child = children.get(key)
                 if child is None:
-                    children[key] = subprocess.Popen([str(PYTHON), "Bot.py", "--worker", key, *args], cwd=ROOT)
+                    children[key] = subprocess.Popen(
+                        [str(PYTHON), "Bot.py", "--worker", key, *panel_args, *args], cwd=ROOT)
                 elif child.poll() is not None:
                     if child.returncode == 75:
                         print("Нет связи с Discord. Повтор через 10 секунд…", flush=True)
