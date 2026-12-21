@@ -10,6 +10,8 @@ import time
 import urllib.request
 import venv
 import zipfile
+import queue
+import threading
 
 ROOT = Path(__file__).resolve().parent
 HOME = ROOT.parent
@@ -23,7 +25,12 @@ DIGEST = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
 AUDIO = ENV / "audio" / DIGEST[:12]
 
 
-def prepare_audio():
+def console_status(step, text, percent=None):
+    progress = f" · {percent}%" if percent is not None else ""
+    print(f"[{step}/5] {text}{progress}", flush=True)
+
+
+def prepare_audio(report=console_status):
     if os.name != "nt":
         if not all(shutil.which(name) for name in ("ffmpeg", "ffprobe")):
             raise RuntimeError("Установите FFmpeg и FFprobe версии 8 или новее в PATH.")
@@ -32,14 +39,24 @@ def prepare_audio():
     target = AUDIO
     if not all((target / name).is_file() for name in names):
         target.mkdir(parents=True, exist_ok=True)
-        print("DSBot · Загружаю FFmpeg и FFprobe для Windows x64…", flush=True)
+        report(4, "Загрузка FFmpeg и FFprobe для Windows x64")
         with tempfile.TemporaryDirectory(dir=target) as folder:
             archive = Path(folder) / "audio.zip"
             for base in ("https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/",
                          "https://www.gyan.dev/ffmpeg/builds/packages/"):
                 try:
                     with urllib.request.urlopen(base + BUILD + ".zip", timeout=60) as source, archive.open("wb") as out:
-                        shutil.copyfileobj(source, out)
+                        total = int(source.headers.get("Content-Length") or 0)
+                        size = 0
+                        last = -1
+                        while chunk := source.read(1024 * 1024):
+                            out.write(chunk)
+                            size += len(chunk)
+                            percent = min(100, size * 100 // total) if total else None
+                            if percent != last or not total:
+                                report(4, f"FFmpeg и FFprobe · скачано {size / 1048576:.1f} МиБ", percent)
+                                last = percent
+                    report(4, "Проверка контрольной суммы FFmpeg")
                     with archive.open("rb") as stream:
                         if hashlib.file_digest(stream, "sha256").hexdigest() == DIGEST:
                             break
@@ -49,33 +66,114 @@ def prepare_audio():
                 raise RuntimeError("Не удалось загрузить и проверить FFmpeg. Проверьте сеть и повторите запуск.")
             with zipfile.ZipFile(archive) as bundle:
                 for name in names:
+                    report(4, "Распаковка " + name)
                     temp = Path(folder) / name
                     with bundle.open(f"{BUILD}/bin/{name}") as source, temp.open("wb") as out:
                         shutil.copyfileobj(source, out)
                     os.replace(temp, target / name)
+    report(4, "FFmpeg и FFprobe готовы", 100)
     os.environ["PATH"] = str(target) + os.pathsep + os.environ.get("PATH", "")
 
 
-def prepare():
+def prepare(report=console_status):
     if not (3, 11) <= sys.version_info[:2] <= (3, 14):
         raise RuntimeError("Установите Python 3.11–3.14 x64 с python.org.")
     marker = ENV / ".requirements.sha256"
     digest = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
     if not PYTHON.is_file() or subprocess.run([str(PYTHON), "-V"], capture_output=True).returncode:
-        print("DSBot · Создаю отдельное окружение…", flush=True)
+        report(2, "Создание отдельного окружения Python")
         venv.create(ENV, with_pip=True)
         marker.unlink(missing_ok=True)
+    report(3, "Проверка библиотек Python")
     if marker.is_file() and marker.read_text(encoding="ascii") == digest:
         check = subprocess.run([str(PYTHON), "-c", "import discord, nacl, davey, yt_dlp, dotenv, aiohttp"],
                                capture_output=True)
         if not check.returncode:
             return
-    print("DSBot · Устанавливаю библиотеки…", flush=True)
-    subprocess.run([str(PYTHON), "-m", "pip", "--disable-pip-version-check", "install",
-                    "--timeout", "60", "-r", str(REQUIREMENTS)], cwd=ROOT, check=True)
+    report(3, "Загрузка библиотек Discord, yt-dlp и aiohttp")
+    cmd = [str(PYTHON), "-m", "pip", "--disable-pip-version-check", "install",
+           "--progress-bar", "off", "--timeout", "60", "-r", str(REQUIREMENTS)]
+    with subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          encoding="utf8", errors="replace", env={**os.environ, "PYTHONIOENCODING":"utf-8"}) as pip:
+        for line in pip.stdout:
+            print(line.rstrip(), flush=True)
+            parts = line.split()
+            if len(parts) > 1 and parts[0] in ("Collecting", "Downloading"):
+                report(3, "Загрузка · " + parts[1].split(".whl")[0][:55])
+            elif line.startswith("Installing collected packages"):
+                report(3, "Установка загруженных библиотек")
+        if pip.wait():
+            raise RuntimeError("Не удалось установить библиотеки. Подробности в консоли.")
+    report(3, "Проверка установленных библиотек")
     subprocess.run([str(PYTHON), "-c", "import discord, nacl, davey, yt_dlp, dotenv, aiohttp"],
                    cwd=ROOT, check=True)
     marker.write_text(digest, encoding="ascii")
+
+
+def prepare_with_progress():
+    import tkinter as tk
+    from tkinter import ttk
+    root = tk.Tk()
+    root.title("DSBot  /  Подготовка")
+    root.configure(bg="#101326", padx=28, pady=24)
+    root.resizable(False, False)
+    title = tk.Label(root, text="Подготовка плеера", font=("Segoe UI",16,"bold"),
+                     fg="white", bg="#101326")
+    title.pack(anchor="w")
+    status = tk.Label(root, text="Проверка компонентов", font=("Segoe UI",11),
+                      fg="#cccaf8", bg="#101326", anchor="w", justify="left", wraplength=440)
+    status.pack(fill="x", pady=(12,16))
+    bar = ttk.Progressbar(root, length=440, mode="indeterminate")
+    bar.pack()
+    bar.start(16)
+    hint = tk.Label(root, text="Первый запуск может занять несколько минут.", font=("Segoe UI",10),
+                    fg="#b6bddb", bg="#101326")
+    hint.pack(anchor="w",pady=(12,0))
+    root.eval("tk::PlaceWindow . center")
+    events = queue.SimpleQueue()
+    errors = []
+
+    def report(step, text, percent=None):
+        console_status(step, text, percent)
+        events.put((step, text, percent))
+
+    def install():
+        try:
+            report(2, "Проверка окружения Python")
+            prepare(report)
+            prepare_audio(report)
+            report(5, "Открываю панель управления", 100)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            events.put(None)
+
+    def poll():
+        while not events.empty():
+            event = events.get()
+            if event is None:
+                bar.stop()
+                root.after(150, root.destroy)
+                return
+            step, text, percent = event
+            title.config(text=f"Шаг {step} из 5  ·  " + {2:"Окружение",3:"Библиотеки",4:"Аудио",5:"Запуск"}[step])
+            status.config(text=text + (f"  ·  {percent}%" if percent is not None else ""))
+            if percent is None and str(bar["mode"]) != "indeterminate":
+                bar.config(mode="indeterminate")
+                bar.start(16)
+            elif percent is not None:
+                bar.stop()
+                bar.config(mode="determinate", value=percent)
+        root.after(70, poll)
+
+    root.protocol("WM_DELETE_WINDOW", lambda: hint.config(text="Подготовка завершится автоматически."))
+    worker = threading.Thread(target=install)
+    worker.start()
+    root.after(50, poll)
+    root.mainloop()
+    worker.join()
+    if errors:
+        raise RuntimeError(str(errors[0])) from errors[0]
 
 
 def choose_mode():
@@ -176,8 +274,7 @@ def main():
         mode = choose_mode()
         if not mode:
             return 0
-        prepare()
-        prepare_audio()
+        prepare_with_progress()
         return run_modes(mode, args)
     except KeyboardInterrupt:
         return 0

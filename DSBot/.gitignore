@@ -11,6 +11,8 @@
 !/app/start.py
 !/app/broadcast.py
 !/app/hotkeys.py
+!/app/music_cookies.py
+!/TECHNICAL.md
 !/app/vk_music.py
 !/app/setup_bot.py
 !/app/panel.html

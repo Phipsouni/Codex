@@ -1,7 +1,6 @@
 import os
 import re
 import sys
-import glob
 import math
 import time
 import random
@@ -32,6 +31,7 @@ import yt_dlp
 from aiohttp import ClientConnectionError, ClientError, ClientResponseError, web
 from yt_dlp.networking.exceptions import HTTPError as StreamHTTPError, TransportError
 import vk_music
+from music_cookies import MusicCookies
 import hotkeys
 import setup_bot
 import secrets
@@ -49,6 +49,7 @@ auth_note = "Подключение…" if DISCORD_TOKEN else "Бот не ав�
 auth_change = asyncio.Event()
 auth_lock = asyncio.Lock()
 auth_nonce = secrets.token_urlsafe(32)
+music_sessions = MusicCookies(DATA, secrets.token_urlsafe(32))
 WEB_HOST = "127.0.0.1"
 WEB_PORT = OBS_PORT if OBS_ONLY else 8765
 QUEUE_STATE_PATH = str(DATA / ("obs_queue_state.json" if OBS_ONLY else "queue_state.json"))
@@ -92,16 +93,17 @@ def media_duration(info: dict, fallback: Optional[float] = None) -> Optional[flo
     return parse_duration(info.get("duration")) or fallback
 
 
-def get_cookie_file() -> Optional[str]:
-    if not os.path.isdir(DATA / "cookies"):
-        return None
-    txt_files = glob.glob(os.path.join(DATA, "cookies", "*.txt"))
-    return txt_files[0] if txt_files else None
+class SilentMediaLogger:
+    # A provider may include URLs and authentication details in its diagnostics.
+    def debug(self, *_args, **_kwargs):
+        pass
+    info = warning = error = debug
 
 
-def build_ytdl_options(flat: bool = False) -> dict:
+def build_ytdl_options(query, flat=False, *, guest=False):
     opts = {
         "format": "bestaudio/best",
+        "logger": SilentMediaLogger(),
         "noplaylist": False,
         "extract_flat": "in_playlist" if flat else False,
         "quiet": True,
@@ -111,13 +113,26 @@ def build_ytdl_options(flat: bool = False) -> dict:
         "source_address": "0.0.0.0",
         "socket_timeout": 10,
     }
-    cookie_file = get_cookie_file()
+    cookie_file = None if guest else music_sessions.snapshot(query)
     if cookie_file:
         opts["cookiefile"] = cookie_file
     return opts
 
 
-vk = vk_music.VKMusic()  # музыка ВК через гостевой веб-плеер, токен не нужен
+vk = vk_music.VKMusic()
+
+
+async def vk_request(method, value, guest):
+    snapshot = None if guest else music_sessions.read("vk")
+    if not snapshot:
+        return await getattr(vk, method)(value)
+    # An authenticated session and its stream cache must never be shared with chat.
+    client = vk_music.VKMusic(snapshot)
+    try:
+        return await getattr(client, method)(value)
+    finally:
+        await client.close()
+
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -125,6 +140,14 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 def clean_error(e: Exception) -> str:
     """Текст ошибки без цветовых кодов терминала и префикса 'ERROR:'."""
     text = _ANSI_RE.sub("", str(e)).strip()
+    low = text.lower()
+    if any(word in low for word in ("sign in", "login required", "log in", "requires authentication",
+                                    "age-restricted", "cookies", "http error 401", "авторизац")):
+        return "Нужен вход. Открой «Cookies» и добавь или обнови файл площадки."
+    if "403" in low or "429" in low or "отклонил запрос" in low:
+        return "Площадка ограничила доступ. Повтори позже или проверь вход в «Cookies»."
+    if isinstance(e, (yt_dlp.utils.DownloadError, yt_dlp.utils.ExtractorError)):
+        return "Не удалось получить музыку. Проверь доступность ссылки и ограничения площадки."
     return re.sub(r"^ERROR:\s*", "", text)
 
 
@@ -296,6 +319,7 @@ class PlayerManager:
         self.retry_track: Optional[Track] = None
         self.track_retry_at = 0.0
         self.last_text_channel: Optional[discord.TextChannel] = None
+        self.access_notice = None
         self.status_text: str = "Ожидание команды (тишина)"
         self.is_paused: bool = False
         self.is_stopped: bool = False
@@ -392,10 +416,10 @@ def music_title(info, fallback):
     return name
 
 
-async def extract_tracks_from_url(query: str, requester: str, shuffle: bool = False) -> List[Track]:
+async def extract_tracks_from_url(query: str, requester: str, shuffle: bool = False, *, guest=False) -> List[Track]:
     # Аудио ВК идёт через VK API (видео ВК — vk.com/video..., vkvideo.ru — по-прежнему через yt-dlp)
     if vk_music.is_vk_url(query) and "/video" not in query and "video-" not in query:
-        vk_tracks = await vk.fetch_tracks(query)
+        vk_tracks = await vk_request("fetch_tracks", query, guest)
         tracks = [Track(title=t.title, source=t.source, is_local=False, requester=requester,
                         duration=t.duration) for t in vk_tracks]
         if shuffle and len(tracks) > 1:
@@ -405,8 +429,8 @@ async def extract_tracks_from_url(query: str, requester: str, shuffle: bool = Fa
     loop = asyncio.get_running_loop()
 
     def _extract():
-        ytdl = yt_dlp.YoutubeDL(build_ytdl_options(flat=True))
-        info = ytdl.extract_info(query, download=False)
+        with yt_dlp.YoutubeDL(build_ytdl_options(query, flat=True, guest=guest)) as ytdl:
+            info = ytdl.extract_info(query, download=False)
         tracks = []
         if not info:
             return tracks
@@ -436,13 +460,13 @@ async def extract_tracks_from_url(query: str, requester: str, shuffle: bool = Fa
 
 async def resolve_track_stream(track: Track) -> str:
     if track.source.startswith("vk:"):
-        return await vk.resolve_stream_url(track.source)
+        return await vk_request("resolve_stream_url", track.source, track.is_request)
 
     loop = asyncio.get_running_loop()
 
     def _resolve():
-        ytdl = yt_dlp.YoutubeDL(build_ytdl_options(flat=False))
-        info = ytdl.extract_info(track.source, download=False)
+        with yt_dlp.YoutubeDL(build_ytdl_options(track.source, guest=track.is_request)) as ytdl:
+            info = ytdl.extract_info(track.source, download=False)
         if "entries" in info:
             info = info["entries"][0]
         name = track.title
@@ -1102,7 +1126,12 @@ async def player_step():
             pass
         else:
             player.nav_pending = False
-            player.status_text = f"Ошибка трека: {clean_error(error)[:80]}"
+            reason = clean_error(error)
+            if "«Cookies»" in reason:
+                if next_track.is_request:
+                    reason = "Запрос из Discord доступен только в гостевом режиме."
+                player.access_notice = {"id": next_track.uid, "text": reason, "time": time.monotonic()}
+            player.status_text = f"Ошибка трека: {reason[:80]}"
             player.loading_track = None
             save_queue()
             await announce(f"⚠️ Пропуск **{next_track.title}**. Не удалось воспроизвести трек.")
@@ -1184,7 +1213,7 @@ async def _play_request(ctx: commands.Context, query: str, shuffle: bool):
         return
     msg = await ctx.send("🔀 Загружаю и перемешиваю..." if shuffle else "🔎 Загружаю...")
     try:
-        tracks = await extract_tracks_from_url(query, ctx.author.display_name, shuffle=shuffle)
+        tracks = await extract_tracks_from_url(query, ctx.author.display_name, shuffle=shuffle, guest=True)
         if not tracks:
             await msg.edit(content="❌ Ничего не найдено.")
             return
@@ -1193,7 +1222,10 @@ async def _play_request(ctx: commands.Context, query: str, shuffle: bool):
         await msg.edit(content=describe_request(tracks, layer, ahead, busy, shuffle))
     except Exception as error:
         log.warning("Не удалось загрузить запрос (%s)", type(error).__name__)
-        await msg.edit(content="❌ Не удалось загрузить трек. Проверьте ссылку и доступность источника.")
+        if "«Cookies»" in clean_error(error):
+            await msg.edit(content="❌ Площадка ограничила доступ. Для заказа в чате нужна публичная ссылка.")
+        else:
+            await msg.edit(content="❌ Не удалось загрузить трек. Проверьте ссылку и доступность источника.")
 
 
 @bot.command(name="p", aliases=["play"])
@@ -1410,6 +1442,7 @@ async def now_playing(request):
 
 async def handle_index(request):
     page = HTML_PAGE.replace("__AUTH_NONCE__", "" if OBS_ONLY else auth_nonce)
+    page = page.replace("__COOKIES_NONCE__", music_sessions.nonce)
     if broadcast:
         page = page.replace('id="normalize"', 'id="normalize" checked disabled')
         page = page.replace("Нормализация громкости", "RADIO · автоуровень −15 LUFS")
@@ -1479,6 +1512,8 @@ async def handle_status(request):
         "paused": player.is_paused,
         "stopped": player.is_stopped,
         "status_text": player.status_text,
+        "access_notice": (player.access_notice if player.access_notice
+                          and time.monotonic() - player.access_notice["time"] < 12 else None),
         "voice_channel": vc_name,
         "source_type": src,
         "local_active": player.active_source_type == "local",
@@ -1710,7 +1745,8 @@ async def handle_favorites(request):
             message = "Убрано из избранного."
         else:
             favorites[key] = {"title": track.title, "source": track.source, "is_local": track.is_local,
-                              "requester": track.requester, "duration": track.duration}
+                              "requester": track.requester, "duration": track.duration,
+                              "is_request": track.is_request}
             message = "Добавлено в избранное."
     elif isinstance(uid, str) and uid in favorites and action in ("remove", "play"):
         if action == "play":
@@ -1982,6 +2018,8 @@ async def start_web_server():
     shortcuts = Shortcuts()
     app.on_startup.append(shortcuts.startup)
     app.on_cleanup.append(shortcuts.cleanup)
+    app.router.add_get("/api/cookies", music_sessions.endpoint)
+    app.router.add_post("/api/cookies", music_sessions.endpoint)
     app.router.add_get("/api/hotkeys", shortcuts.settings)
     app.router.add_post("/api/hotkeys", shortcuts.settings)
     if broadcast:
@@ -2124,6 +2162,7 @@ async def run_player():
             if MODE == "shared":
                 tasks.create_task(recover_mirror())
     finally:
+        await vk.close()
         await runner.cleanup()
 
 

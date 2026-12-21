@@ -385,6 +385,15 @@
     #channel { max-width:200px }
     #channel[hidden]+.account { border:0;padding-left:0;max-width:100% }
     @media(max-width:760px){ .header-tools {width:100%} .connection {gap:8px} }
+    #cookiesDialog { max-width:530px }
+    #cookiesDialog .help { margin-top:12px;line-height:1.5 }
+    #cookieRows { margin:18px 0 12px }
+    .cookie-row { border-top:1px solid var(--line);padding:14px 0;gap:8px;flex-wrap:wrap }
+    .cookie-row .grow { min-width:130px }
+    .cookie-row small { display:block;color:var(--soft);margin-top:3px }
+    .cookie-row .outline { padding:9px 12px;min-height:36px }
+    .cookie-row .pick { padding:8px }
+    #cookieNotice { margin:12px 0 0;color:var(--warm);font-size:14px }
   </style>
 </head>
 <body>
@@ -431,6 +440,7 @@
               <button type="button" id="currentFavorite" class="favorite" aria-label="Добавить в избранное" hidden><span data-icon="heart"></span></button>
               <button type="button" id="openAudio"><span data-icon="sliders"></span>Звук</button>
               <button type="button" id="openShortcuts">⌨ Горячие клавиши</button>
+              <button type="button" id="openCookies">Cookies</button>
             </div>
           </div>
           <div class="row timeline">
@@ -536,6 +546,18 @@
     <div class="preset-list" id="presetList"></div>
   </dialog>
 
+  <dialog id="cookiesDialog" aria-labelledby="cookiesTitle">
+    <div class="row split">
+      <h2 id="cookiesTitle">Cookies площадок</h2>
+      <button type="button" class="icon-btn" data-close="cookiesDialog" aria-label="Закрыть"><span data-icon="x"></span></button>
+    </div>
+    <p class="help">Для открытой музыки попробуй гостевой режим. Если сайт требует вход, добавь свой файл .txt в формате Netscape только для этого сайта, до 128 КиБ.</p>
+    <div id="cookieRows"></div>
+    <input type="file" id="cookieFile" accept=".txt,text/plain" hidden>
+    <p class="help">Файлы хранятся на этом ПК без шифрования. Не передавай их другим. Изменения действуют в обеих панелях со следующего запроса. Заказы из чата всегда идут без твоих cookies.</p>
+    <p role="status" id="cookieNotice"></p>
+    <div class="row dialog-foot"><button type="button" data-close="cookiesDialog" class="primary">Готово</button></div>
+  </dialog>
   <dialog id="shortcutDialog" aria-labelledby="shortcutTitle">
     <div class="row split">
       <h2 id="shortcutTitle">Горячие клавиши</h2>
@@ -1409,6 +1431,73 @@
       }
     };
 
+    const platforms={youtube:'YouTube', vk:'ВКонтакте', soundcloud:'SoundCloud'};
+    let cookieService, cookieBusy=false, lastAccessNotice;
+    function renderCookies(services){
+      $('cookieRows').replaceChildren();
+      for(const [id,label] of Object.entries(platforms)){
+        const row=element('div','row cookie-row');
+        row.dataset.service=id;
+        const text=element('div','grow');
+        const status=services[id];
+        text.append(element('strong','',label),element('small','',{
+          guest:'Гостевой режим',saved:'Файл сохранён',expired:'Файл недействителен · гость'
+        }[status]));
+        const choose=element('button','outline',status==='guest'?'Добавить файл':'Заменить');
+        choose.type='button';
+        choose.onclick=()=>{
+          cookieService=id;
+          $('cookieFile').value='';
+          $('cookieFile').click();
+        };
+        row.append(text,choose);
+        if(status!=='guest'){
+          const remove=element('button','pick','Удалить');
+          remove.type='button';
+          remove.onclick=()=>cookieRequest({service:id,action:'remove'});
+          row.append(remove);
+        }
+        $('cookieRows').append(row);
+      }
+    }
+    async function cookieRequest(body){
+      if(cookieBusy) return;
+      cookieBusy=true;
+      const note=$('cookieNotice');
+      note.textContent=body?'Сохраняю…':'';
+      for(const button of $('cookieRows').querySelectorAll('button')) button.disabled=true;
+      try{
+        const response=await fetch('/api/cookies',body?{
+          method:'POST',headers:{'Content-Type':'application/json','X-DSBot':'__COOKIES_NONCE__'},
+          body:JSON.stringify(body)
+        }:{cache:'no-store'});
+        if(!response.ok) throw new Error('Обнови панель и повтори действие.');
+        const data=await response.json();
+        if(!data.ok) throw new Error(data.error);
+        renderCookies(data.services);
+        if(body) note.textContent=platforms[body.service]+(body.action==='remove'?' · Включён гостевой режим.':' · Файл принят. Проверь воспроизведение.');
+      }catch(error){note.textContent=error.message}
+      finally{
+        cookieBusy=false;
+        for(const button of $('cookieRows').querySelectorAll('button')) button.disabled=false;
+      }
+    }
+    $('openCookies').onclick=()=>{
+      $('cookiesDialog').showModal();
+      cookieRequest();
+    };
+    $('cookieFile').onchange=async event=>{
+      const file=event.target.files[0];
+      event.target.value='';
+      if(!file) return;
+      if(file.size>131072 || !file.name.toLowerCase().endsWith('.txt')){
+        $('cookieNotice').textContent='Выбери файл .txt размером до 128 КиБ.';
+        return;
+      }
+      try{
+        await cookieRequest({service:cookieService,action:'import',text:await file.text()});
+      }catch{ $('cookieNotice').textContent='Не удалось прочитать файл.'; }
+    };
     function showInvite(url){
       $('inviteBot').hidden=!url;
       if(url) $('inviteBot').href=url;
@@ -1455,6 +1544,10 @@
         latest = d;
         $('account').classList.toggle('connected', d.online);
         $('account').title = document.documentElement.classList.contains('obs') ? d.bot_name : d.online ? 'Подключён к Discord' : 'Подключение к Discord';
+        if(d.access_notice && lastAccessNotice!==d.access_notice.id){
+          lastAccessNotice=d.access_notice.id;
+          toast(d.access_notice.text,true);
+        }
         $('botName').textContent = d.bot_name;
         const auth=d.discord_auth;
         $('connectBot').hidden=!auth;

@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import aiohttp
+from music_cookies import fill_vk_jar
 
 VK_HOSTS = ("vk.com", "vk.ru")
 WEB_ROOT = "https://vk.ru"
@@ -228,9 +229,11 @@ def _pick_stream(streams: Dict[str, str]) -> Optional[str]:
 # --- Клиент ------------------------------------------------------------------
 
 class VKMusic:
-    """Гостевая сессия веб-плеера VK (cookies гостя живут только в памяти)."""
+    """Изолированная сессия веб-плеера VK."""
 
-    def __init__(self, *_ignored):
+    def __init__(self, snapshot=None):
+        self.snapshot = snapshot
+        self.root = WEB_ROOT
         self._session: Optional[aiohttp.ClientSession] = None
         self._started = False
         self._lock = asyncio.Lock()
@@ -241,25 +244,24 @@ class VKMusic:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
             self._started = False
+            self.root = fill_vk_jar(self._session.cookie_jar, self.snapshot)
         if not self._started:
             # первая страница выдаёт сессионные cookies гостя, как в браузере
             try:
-                async with self._session.get(WEB_ROOT + "/", headers={"User-Agent": USER_AGENT}) as r:
+                async with self._session.get(self.root + "/", headers={"User-Agent": USER_AGENT}) as r:
                     await r.read()
             except Exception:
                 pass
             self._started = True
         return self._session
 
-    async def _reset_session(self):
+    async def close(self):
         if self._session is not None and not self._session.closed:
             await self._session.close()
         self._session = None
         self._started = False
 
     async def _call(self, act: str, data: dict):
-        headers = {"User-Agent": USER_AGENT, "Origin": WEB_ROOT, "Referer": WEB_ROOT + "/",
-                   "X-Requested-With": "XMLHttpRequest"}
         last_error = None
         for attempt in range(3):
             async with self._lock:  # не чаще раза в 0.4 с
@@ -269,14 +271,16 @@ class VKMusic:
                 self._last_request = time.monotonic()
             try:
                 session = await self._get_session()
-                async with session.post(f"{WEB_ROOT}/al_audio.php?act={act}",
+                headers = {"User-Agent": USER_AGENT, "Origin": self.root, "Referer": self.root + "/",
+                           "X-Requested-With": "XMLHttpRequest"}
+                async with session.post(f"{self.root}/al_audio.php?act={act}",
                                         data={"act": act, "al": 1, **data}, headers=headers) as r:
                     r.raise_for_status()
                     payload = json.loads(await r.text()).get("payload")
                 code, body = payload[0], payload[1]
             except Exception as e:
                 last_error = e
-                await self._reset_session()
+                await self.close()
                 await asyncio.sleep(1 + attempt * 2)
                 continue
             if str(code) in ("0", ""):
@@ -284,7 +288,9 @@ class VKMusic:
             last_error = None
             await asyncio.sleep(2 + attempt * 2)
         if last_error is not None:
-            raise VKError(f"ВК не ответил на запрос музыки: {str(last_error)[:200]}") from last_error
+            if getattr(last_error, "status", None) in (401, 403):
+                raise VKError("ВК требует авторизацию") from last_error
+            raise VKError("ВК не ответил на запрос музыки.") from last_error
         raise VKError("ВК отклонил запрос музыки (ограничение или проверка). Попробуй через пару минут.")
 
     def _remember(self, info: dict):
